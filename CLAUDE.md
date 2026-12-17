@@ -17,6 +17,7 @@
 - `composition_test.go` — все тесты ядра (внешний пакет `composition_test`)
 - `examples/basic/` — runnable end-to-end demo (real `.proto` + bufconn gRPC server), включая `/openapi.json`
 - `examples/multiservice/` — два независимых gRPC-сервера (`userpb`, `orderpb`, у каждого свой bufconn + `ClientConn`) за одним API: прокси в оба, параллельный fan-out (`errgroup`), последовательная композиция с optional-вызовом; тесты подменяют один бэкенд фейком
+- `.github/workflows/ci.yml` — CI на push в `main` и PR: job `test` (gofmt, `go mod tidy` без диффа, `go vet`, `go build`, `go test -race`) и job `proto` (перегенерация `*.pb.go` protoc 3.21.12 из apt ubuntu-24.04 + плагины выше, падает при дрифте). Версия Go берётся из `go.mod`
 
 ## Operating rules
 
@@ -31,7 +32,7 @@
 ## Toolchain notes
 
 - `go.mod` указывает `go 1.27.0` — минимум задаётся **generic methods** (`App.Get` и Ко, `Map[Out]`, `WithErrorMapper[Body]`), фолбэка на 1.26 нет. С `GOTOOLCHAIN=auto` (дефолт) Go скачивает 1.27 и собирает корректно. **Не понижать** — локальный `/usr/local/go` (1.23.4) сломан, см. auto-memory `env-go-install-broken`.
-- `go vet ./...` чистый — держать так. HTTP-запросы в `composition_test.go` делать через хелперы `doGet`/`doPost`/`doReq` (fatal на transport error, тело закрывается в `t.Cleanup`) и декодировать через `decodeJSON`, а не `resp, _ := http.Get(...)`.
+- `go vet ./...` чистый — держать так (CI проверяет). `gofmt` в PATH — от сломанного 1.23, форматировать через `go fmt ./...` или `$(go env GOROOT)/bin/gofmt`. HTTP-запросы в `composition_test.go` делать через хелперы `doGet`/`doPost`/`doReq` (fatal на transport error, тело закрывается в `t.Cleanup`) и декодировать через `decodeJSON`, а не `resp, _ := http.Get(...)`.
 - `protoc-gen-go` (v1.34.2) уже установлен в `/usr/local/bin/protoc-gen-go` (из официального release tarball protobuf-go).
 - `protoc-gen-go-grpc` (v1.5.1) уже установлен в `/usr/local/bin/protoc-gen-go-grpc` (собран из `/tmp/grpc-go-src/cmd/protoc-gen-go-grpc` с `GOTOOLCHAIN=go1.25.0`).
 - Если плагинов нет (свежее окружение): с go 1.27 работает `GOBIN=/tmp/gobin go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.34.2` и `google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1` (запускать вне репо), затем `PATH=/tmp/gobin:$PATH protoc ...`.
