@@ -306,3 +306,20 @@ func TestOpenAPIDocument(t *testing.T) {
 		t.Fatalf("User properties: %v", user.Properties)
 	}
 }
+
+// TestDocsUI checks that /docs serves the Swagger UI page wired to the
+// generated spec.
+func TestDocsUI(t *testing.T) {
+	srv := newTestServer(t)
+
+	resp, err := http.Get(srv.URL + "/docs")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
+
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(page), `url: "/openapi.json"`)
+	require.Contains(t, string(page), "swagger-ui-bundle.js")
+}

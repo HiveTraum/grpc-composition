@@ -239,3 +239,13 @@ func TestOpenAPI_HasSchemasFromBothServices(t *testing.T) {
 	require.Contains(t, doc.Components.Schemas, "multiservice.userpb.User")
 	require.Contains(t, doc.Components.Schemas, "multiservice.orderpb.Order")
 }
+
+func TestDocsUI(t *testing.T) {
+	srv := newTestServer(t)
+
+	resp := get(t, srv.URL+"/docs")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(page), `url: "/openapi.json"`)
+}

@@ -2,7 +2,11 @@ package openapi_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -167,5 +171,86 @@ func TestGenerate_UseProtoNames(t *testing.T) {
 	api := doc.Components.Schemas["google.protobuf.Api"]
 	if api.Properties["source_context"] == nil {
 		t.Fatalf("expected snake_case source_context with UseProtoNames, got %v", api.Properties)
+	}
+}
+
+func TestHandler_ServesDocumentJSON(t *testing.T) {
+	var c apiClient
+	doc := newDoc(t, func(app *composition.App) {
+		app.Get("/apis/{name}", c.Get,
+			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+		)
+	})
+
+	rec := httptest.NewRecorder()
+	openapi.Handler(doc).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: got %d want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("content type: %q", got)
+	}
+	var got openapi.Document
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.OpenAPI != "3.1.0" || got.Paths["/apis/{name}"] == nil {
+		t.Fatalf("unexpected document: %s", rec.Body)
+	}
+}
+
+func serveUI(t *testing.T, cfg openapi.UIConfig) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	openapi.UI(cfg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: got %d want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("content type: %q", got)
+	}
+	return rec.Body.String()
+}
+
+func TestUI_Defaults(t *testing.T) {
+	page := serveUI(t, openapi.UIConfig{})
+
+	assets := "https://unpkg.com/swagger-ui-dist@" + openapi.SwaggerUIVersion
+	for _, want := range []string{
+		"<title>API documentation</title>",
+		`href="` + assets + `/swagger-ui.css" integrity="sha384-`,
+		`src="` + assets + `/swagger-ui-bundle.js" integrity="sha384-`,
+		`url: "/openapi.json"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q:\n%s", want, page)
+		}
+	}
+}
+
+func TestUI_CustomConfig(t *testing.T) {
+	page := serveUI(t, openapi.UIConfig{
+		SpecURL:   `/v1/spec.json?x="</script>`,
+		Title:     "Users <API>",
+		AssetsURL: "/static/swagger/",
+	})
+
+	for _, want := range []string{
+		"<title>Users &lt;API&gt;</title>",
+		`href="/static/swagger/swagger-ui.css">`,
+		`src="/static/swagger/swagger-ui-bundle.js">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q:\n%s", want, page)
+		}
+	}
+	// Self-hosted assets carry no integrity pin, and config values cannot
+	// break out of the inline script.
+	if strings.Contains(page, "integrity=") {
+		t.Fatalf("custom assets must not carry integrity attributes:\n%s", page)
+	}
+	if strings.Count(page, "</script>") != 2 {
+		t.Fatalf("spec URL was not escaped inside the script:\n%s", page)
 	}
 }

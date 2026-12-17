@@ -7,11 +7,13 @@
 //	curl 'localhost:8080/users?limit=1'
 //	curl -X POST localhost:8080/users -d '{"name":"Carol","email":"carol@example.com"}'
 //	curl localhost:8080/users-dto/1
+//
+// Generated docs: the OpenAPI 3.1 document is at localhost:8080/openapi.json,
+// Swagger UI for it at http://localhost:8080/docs.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -161,14 +163,10 @@ func newApp() (http.Handler, func()) {
 	// binder metadata of the routes above. Generate runs once, after all
 	// routes are registered.
 	doc := openapi.Generate(app, openapi.Info{Title: "basic example", Version: "0.1.0"})
-	spec, err := json.Marshal(doc)
-	if err != nil {
-		log.Fatalf("openapi: %v", err)
-	}
-	app.Handle("GET /openapi.json", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(spec)
-	}))
+	app.Handle("GET /openapi.json", openapi.Handler(doc))
+
+	// GET /docs — Swagger UI rendering the document above.
+	app.Handle("GET /docs", openapi.UI(openapi.UIConfig{Title: "basic example"}))
 
 	return app, cleanup
 }
