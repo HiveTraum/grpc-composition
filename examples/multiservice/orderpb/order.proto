@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package multiservice.orderpb;
+
+option go_package = "github.com/HiveTraum/grpc-composition/examples/multiservice/orderpb";
+
+// OrderService owns orders. It only knows user ids — resolving them into
+// users is the composition layer's job.
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_PENDING = 1;
+  ORDER_STATUS_SHIPPED = 2;
+  ORDER_STATUS_DELIVERED = 3;
+}
+
+message Order {
+  string id = 1;
+  string user_id = 2;
+  OrderStatus status = 3;
+  int64 total_cents = 4;
+  repeated string items = 5;
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message ListOrdersRequest {
+  string user_id = 1;
+  // Optional status filter. ORDER_STATUS_UNSPECIFIED means "any status".
+  OrderStatus status = 2;
+}
+
+message ListOrdersResponse {
+  repeated Order orders = 1;
+}
