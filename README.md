@@ -606,6 +606,8 @@ return FeedResponse{
 }, nil
 ```
 
+A runnable version of these patterns over two separate gRPC servers — straight proxies to each, a parallel `errgroup` fan-out, a sequential call that depends on the first one's result with an optional (partial-failure) second call, and tests that swap one backend for a failing fake — lives in [`examples/multiservice`](examples/multiservice/main.go).
+
 If you need to return a `proto.Message` (instead of a custom DTO), do so — `Aggregate` detects it and serializes via `protojson` automatically.
 
 ### Common pitfalls
@@ -653,6 +655,7 @@ Legend: ✅ Done · 📋 Next · ⏳ Planned · ❌ Out of scope
 | `protojson` serialization for `proto.Message` responses | ✅ Done |
 | chi compatibility via `SetDefaultPathExtractor` | ✅ Done |
 | Runnable example in `examples/basic/` (real `.proto` + bufconn) | ✅ Done |
+| Runnable multi-service example in `examples/multiservice/` (two gRPC servers composed behind one HTTP API) | ✅ Done |
 
 ### v0.2 — Production essentials
 
@@ -764,7 +767,8 @@ All decisions resolve at route construction time; the runtime hot path runs only
 /                // composition: App, Proxy, Route, Aggregate, error mapping
 /bind            // binders: Path, Query, Header, Body*, Ctx + typed sugar
 /openapi         // OpenAPI 3.1 document generation from binder metadata
-/examples/basic  // runnable end-to-end demo (real .proto + bufconn)
+/examples/basic         // runnable end-to-end demo (real .proto + bufconn)
+/examples/multiservice  // two independent gRPC services behind one API: proxies, parallel fan-out, sequential composition
 ```
 
 ---
