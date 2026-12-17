@@ -112,24 +112,25 @@ func (a *App) Delete[Req, Resp any](pattern string, method UnaryMethod[Req, Resp
 }
 
 func (a *App) handleVerb[Req, Resp any](verb, pattern string, method UnaryMethod[Req, Resp], binders []Binder[Req]) *Route[Req, Resp] {
-	validatePathBinders(verb, pattern, binders)
 	rt := Proxy(method, binders...)
+	a.register(verb, pattern, rt)
 	a.mux.Handle(verb+" "+pattern, rt)
-	a.operations = append(a.operations, registeredOperation{method: verb, pattern: pattern, route: rt})
 	return rt
 }
 
-// validatePathBinders panics at registration time when a path binder
+// register validates a documented route's path binders against its
+// pattern and records it for [App.Operations].
+func (a *App) register(verb, pattern string, rt describable) {
+	validatePathParams(verb, pattern, rt.operationInfo().Params)
+	a.operations = append(a.operations, registeredOperation{method: verb, pattern: pattern, route: rt})
+}
+
+// validatePathParams panics at registration time when a path binder
 // declares a parameter absent from the route pattern — a typo that would
 // otherwise surface as a 400 on the first request, not at boot.
-func validatePathBinders[Req any](verb, pattern string, binders []Binder[Req]) {
+func validatePathParams(verb, pattern string, params []ParamSpec) {
 	names := patternPathParams(pattern)
-	for _, b := range binders {
-		pd, ok := b.(ParamDocumenter)
-		if !ok {
-			continue
-		}
-		spec := pd.ParamSpec()
+	for _, spec := range params {
 		if spec.In != InPath {
 			continue
 		}
@@ -154,10 +155,11 @@ func patternPathParams(pattern string) map[string]bool {
 	return names
 }
 
-// Operations returns a snapshot of the proxy routes registered via the
-// verb methods, for documentation generators (see the openapi
-// subpackage). Handlers registered via [App.Handle] — [Aggregate]
-// endpoints and arbitrary handlers — are opaque and not included.
+// Operations returns a snapshot of the documented routes — proxy routes
+// registered via the verb methods and group routes ([Parallel2],
+// [Sequence2], …) registered via [App.Handle] — for documentation
+// generators (see the openapi subpackage). [Aggregate] endpoints and
+// arbitrary handlers are opaque and not included.
 func (a *App) Operations() []OperationInfo {
 	ops := make([]OperationInfo, 0, len(a.operations))
 	for _, op := range a.operations {
@@ -169,14 +171,37 @@ func (a *App) Operations() []OperationInfo {
 	return ops
 }
 
-// Handle registers an arbitrary [http.Handler] on the App's router.
-// Use it for [Aggregate] endpoints and for anything that is not a
-// one-to-one proxy; pattern carries the verb itself, as [http.ServeMux]
-// expects.
+// Handle registers an [http.Handler] on the App's router. Use it for
+// group routes ([Parallel2], [Sequence2], …), [Aggregate] endpoints and
+// anything else that is not a one-to-one proxy; pattern carries the verb
+// itself, as [http.ServeMux] expects.
 //
-//	app.Handle("GET /feed/{user_id}", composition.Aggregate(feed))
+//	app.Handle("GET /users/{id}/profile", composition.Parallel2(...).Map(toProfile))
+//
+// Group routes registered with a verb get the same boot-time path binder
+// validation as the verb methods and appear in [App.Operations].
 func (a *App) Handle(pattern string, h http.Handler) {
+	if d, ok := h.(describable); ok {
+		if verb, path, ok := splitPattern(pattern); ok {
+			a.register(verb, path, d)
+		}
+	}
 	a.mux.Handle(pattern, h)
+}
+
+// splitPattern splits a "VERB [HOST]/path" ServeMux pattern into the verb
+// and the path. Patterns without a verb are not split.
+func splitPattern(pattern string) (verb, path string, ok bool) {
+	verb, rest, found := strings.Cut(strings.TrimSpace(pattern), " ")
+	if !found {
+		return "", "", false
+	}
+	rest = strings.TrimSpace(rest)
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return "", "", false
+	}
+	return verb, rest[i:], true
 }
 
 // ServeHTTP implements [http.Handler]: it applies the App's cross-cutting

@@ -25,7 +25,6 @@ import (
 	"net"
 	"net/http"
 
-	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -175,43 +174,24 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	//
 	// Either failure fails the whole response: an unknown user surfaces as
 	// the UserService's NotFound → 404, an OrderService outage as 503.
-	// gctx cancels the sibling call as soon as one of them fails.
-	app.Handle("GET /users/{id}/profile", composition.Aggregate(
-		func(ctx context.Context, r *http.Request) (any, error) {
-			uid := r.PathValue("id")
-
-			g, gctx := errgroup.WithContext(ctx)
-			var user *userpb.User
-			var list *orderpb.ListOrdersResponse
-
-			g.Go(func() error {
-				u, err := users.GetUser(gctx, &userpb.GetUserRequest{Id: uid})
-				if err != nil {
-					return err
-				}
-				user = u
-				return nil
-			})
-			g.Go(func() error {
-				l, err := orders.ListOrders(gctx, &orderpb.ListOrdersRequest{UserId: uid})
-				if err != nil {
-					return err
-				}
-				list = l
-				return nil
-			})
-			if err := g.Wait(); err != nil {
-				return nil, err
-			}
-
-			profile := ProfileDTO{User: toUserDTO(user), Orders: []OrderDTO{}}
-			for _, o := range list.Orders {
-				profile.Orders = append(profile.Orders, toOrderDTO(o))
-				profile.TotalSpentCents += o.TotalCents
-			}
-			return profile, nil
-		},
-	))
+	// The group cancels the sibling call as soon as one of them fails.
+	// Both HTTP binders run before either gRPC call, so a malformed
+	// request never reaches a backend.
+	app.Handle("GET /users/{id}/profile", composition.Parallel2(
+		composition.Call(users.GetUser,
+			bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
+		),
+		composition.Call(orders.ListOrders,
+			bind.PathString("id", func(req *orderpb.ListOrdersRequest, v string) { req.UserId = v }),
+		),
+	).Map(func(_ context.Context, user *userpb.User, list *orderpb.ListOrdersResponse) ProfileDTO {
+		profile := ProfileDTO{User: toUserDTO(user), Orders: []OrderDTO{}}
+		for _, o := range list.Orders {
+			profile.Orders = append(profile.Orders, toOrderDTO(o))
+			profile.TotalSpentCents += o.TotalCents
+		}
+		return profile
+	}).Doc(composition.Doc{OperationID: "get-user-profile", Tags: []string{"users"}}))
 
 	// --- Sequential composition: the second call depends on the first. ---
 	//
@@ -219,32 +199,24 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	// parallel. The customer is optional: if UserService says NotFound
 	// (the user was deleted after ordering), the order is still served
 	// with "customer": null. Any other UserService error still fails.
-	app.Handle("GET /orders/{id}/details", composition.Aggregate(
-		func(ctx context.Context, r *http.Request) (any, error) {
-			order, err := orders.GetOrder(ctx, &orderpb.GetOrderRequest{Id: r.PathValue("id")})
-			if err != nil {
-				return nil, err // NotFound from OrderService → 404
-			}
+	app.Handle("GET /orders/{id}/details", composition.Sequence2(
+		composition.Call(orders.GetOrder, // NotFound from OrderService → 404
+			bind.PathString("id", func(req *orderpb.GetOrderRequest, v string) { req.Id = v }),
+		),
+		composition.Then(users.GetUser, func(order *orderpb.Order, req *userpb.GetUserRequest) {
+			req.Id = order.UserId
+		}).Optional(codes.NotFound),
+	).Map(func(_ context.Context, order *orderpb.Order, user *userpb.User) OrderDetailsDTO {
+		details := OrderDetailsDTO{Order: toOrderDTO(order)}
+		if user != nil { // nil: the optional call was skipped
+			dto := toUserDTO(user)
+			details.Customer = &dto
+		}
+		return details
+	}).Doc(composition.Doc{OperationID: "get-order-details", Tags: []string{"orders"}}))
 
-			details := OrderDetailsDTO{Order: toOrderDTO(order)}
-
-			user, err := users.GetUser(ctx, &userpb.GetUserRequest{Id: order.UserId})
-			switch {
-			case err == nil:
-				dto := toUserDTO(user)
-				details.Customer = &dto
-			case status.Code(err) == codes.NotFound:
-				// Partial response: leave Customer nil.
-			default:
-				return nil, err
-			}
-			return details, nil
-		},
-	))
-
-	// GET /openapi.json — components carry schemas from both proto packages.
-	// Aggregate endpoints are not documented yet (see README, OpenAPI
-	// known limitations).
+	// GET /openapi.json — components carry schemas from both proto packages;
+	// the group endpoints are documented with their path parameter and DTO.
 	doc := openapi.Generate(app, openapi.Info{Title: "multiservice example", Version: "0.1.0"})
 	spec, err := json.Marshal(doc)
 	if err != nil {
@@ -258,9 +230,9 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	return app
 }
 
-// ===== REST shapes of the aggregate endpoints =====
+// ===== REST shapes of the composed endpoints =====
 //
-// Aggregate results that are not proto messages are serialized with
+// Map results that are not proto messages are serialized with
 // encoding/json, which renders proto enums as numbers. Mapping into plain
 // DTOs keeps the REST contract explicit (and enums as names).
 

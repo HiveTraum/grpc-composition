@@ -233,6 +233,9 @@ func TestOpenAPI_HasSchemasFromBothServices(t *testing.T) {
 	decodeJSON(t, resp.Body, &doc)
 	require.Contains(t, doc.Paths, "/users/{id}")
 	require.Contains(t, doc.Paths, "/users/{id}/orders")
+	// Group endpoints are documented too.
+	require.Contains(t, doc.Paths, "/users/{id}/profile")
+	require.Contains(t, doc.Paths, "/orders/{id}/details")
 	require.Contains(t, doc.Components.Schemas, "multiservice.userpb.User")
 	require.Contains(t, doc.Components.Schemas, "multiservice.orderpb.Order")
 }

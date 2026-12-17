@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -2035,4 +2037,299 @@ func TestApp_Operations(t *testing.T) {
 	if len(op.Params) != 1 || op.Params[0].In != composition.InPath || op.Params[0].Name != "id" || !op.Params[0].Required {
 		t.Fatalf("params: %+v", op.Params)
 	}
+}
+
+// ===== Typed groups (Parallel / Sequence) =====
+
+type Order struct {
+	Id     string
+	UserId string
+}
+
+type GetOrderRequest struct {
+	Id string
+}
+
+type ListOrdersRequest struct {
+	UserId string
+	Limit  int32
+}
+
+type ListOrdersResponse struct {
+	Orders []*Order
+}
+
+// orderClient is a second backend for the group tests; calls counts every
+// gRPC invocation so tests can assert no call was made.
+type orderClient struct {
+	err   error
+	calls atomic.Int32
+}
+
+func (c *orderClient) GetOrder(_ context.Context, req *GetOrderRequest, _ ...grpc.CallOption) (*Order, error) {
+	c.calls.Add(1)
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &Order{Id: req.Id, UserId: "u-" + req.Id}, nil
+}
+
+func (c *orderClient) ListOrders(_ context.Context, req *ListOrdersRequest, _ ...grpc.CallOption) (*ListOrdersResponse, error) {
+	c.calls.Add(1)
+	if c.err != nil {
+		return nil, c.err
+	}
+	out := &ListOrdersResponse{}
+	for i := range req.Limit {
+		out.Orders = append(out.Orders, &Order{Id: fmt.Sprintf("o%d", i), UserId: req.UserId})
+	}
+	return out, nil
+}
+
+type ProfileDTO struct {
+	Name   string `json:"name"`
+	Orders int    `json:"orders"`
+}
+
+func profileGroup(users *mockClient, orders *orderClient) *composition.GroupRoute {
+	return composition.Parallel2(
+		composition.Call(users.GetUser,
+			bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
+		),
+		composition.Call(orders.ListOrders,
+			bind.PathString("id", func(req *ListOrdersRequest, v string) { req.UserId = v }),
+			bind.QueryInt32("limit", func(req *ListOrdersRequest, v int32) { req.Limit = v }),
+		),
+	).Map(func(_ context.Context, u *GetUserResponse, l *ListOrdersResponse) ProfileDTO {
+		return ProfileDTO{Name: u.Name, Orders: len(l.Orders)}
+	})
+}
+
+func TestParallel2_Map(t *testing.T) {
+	app := composition.New()
+	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, &orderClient{}))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/7/profile?limit=3")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: got %d want 200", resp.StatusCode)
+	}
+	var body ProfileDTO
+	decodeJSON(t, resp, &body)
+	if body.Name != "User-7" || body.Orders != 3 {
+		t.Fatalf("body: %+v", body)
+	}
+}
+
+func TestParallel2_FailureMapped(t *testing.T) {
+	orders := &orderClient{err: status.Error(codes.Unavailable, "orders down")}
+	app := composition.New()
+	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/7/profile")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status: got %d want 503", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("content-type: %q", ct)
+	}
+}
+
+func TestParallel2_BindErrorBeforeAnyCall(t *testing.T) {
+	orders := &orderClient{}
+	app := composition.New()
+	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/7/profile?limit=abc")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status: got %d want 400", resp.StatusCode)
+	}
+	var prob composition.ProblemDetails
+	decodeJSON(t, resp, &prob)
+	if !strings.Contains(prob.Detail, "limit") {
+		t.Fatalf("detail: %q", prob.Detail)
+	}
+	if n := orders.calls.Load(); n != 0 {
+		t.Fatalf("backend called %d times on a malformed request", n)
+	}
+}
+
+func TestParallel3_ProtoResult(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{}
+	mux := http.NewServeMux()
+	mux.Handle("GET /x/{id}", composition.Parallel3(
+		composition.Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
+		composition.Call(orders.GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })),
+		composition.Call(users.ListUsers),
+	).Map(func(_ context.Context, u *GetUserResponse, o *Order, _ *ListUsersResponse) *wrapperspb.StringValue {
+		return wrapperspb.String(u.Name + "/" + o.UserId)
+	}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/x/5")
+	buf, _ := io.ReadAll(resp.Body)
+	if got := strings.TrimSpace(string(buf)); got != `"User-5/u-5"` {
+		t.Fatalf("body: %s", got)
+	}
+}
+
+type OrderDetailsDTO struct {
+	Order    string  `json:"order"`
+	Customer *string `json:"customer"`
+}
+
+func detailsGroup(users *mockClient, orders *orderClient) *composition.GroupRoute {
+	return composition.Sequence2(
+		composition.Call(orders.GetOrder,
+			bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v }),
+		),
+		composition.Then(users.GetUser, func(o *Order, req *GetUserRequest) {
+			req.Id = o.UserId
+		}).Optional(codes.NotFound),
+	).Map(func(_ context.Context, o *Order, u *GetUserResponse) OrderDetailsDTO {
+		dto := OrderDetailsDTO{Order: o.Id}
+		if u != nil {
+			dto.Customer = &u.Name
+		}
+		return dto
+	}).OnSuccess(http.StatusAccepted)
+}
+
+func TestSequence2_PassesPreviousResult(t *testing.T) {
+	app := composition.New()
+	app.Handle("GET /orders/{id}/details", detailsGroup(&mockClient{}, &orderClient{}))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/orders/9/details")
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status: got %d want 202", resp.StatusCode)
+	}
+	var body OrderDetailsDTO
+	decodeJSON(t, resp, &body)
+	if body.Order != "9" || body.Customer == nil || *body.Customer != "User-u-9" {
+		t.Fatalf("body: %+v", body)
+	}
+}
+
+func TestSequence2_OptionalStepTolerated(t *testing.T) {
+	users := &mockClient{getUserErr: status.Error(codes.NotFound, "gone")}
+	app := composition.New()
+	app.Handle("GET /orders/{id}/details", detailsGroup(users, &orderClient{}))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/orders/9/details")
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status: got %d want 202", resp.StatusCode)
+	}
+	var body OrderDetailsDTO
+	decodeJSON(t, resp, &body)
+	if body.Customer != nil {
+		t.Fatalf("customer should be null: %+v", body)
+	}
+}
+
+func TestSequence2_OptionalOnlyListedCodes(t *testing.T) {
+	users := &mockClient{getUserErr: status.Error(codes.Unavailable, "down")}
+	app := composition.New()
+	app.Handle("GET /orders/{id}/details", detailsGroup(users, &orderClient{}))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/orders/9/details")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status: got %d want 503", resp.StatusCode)
+	}
+}
+
+func TestSequence2_FirstFailureStops(t *testing.T) {
+	orders := &orderClient{err: status.Error(codes.NotFound, "no order")}
+	users := &mockClient{getUserErr: status.Error(codes.Internal, "must not be called")}
+	app := composition.New()
+	app.Handle("GET /orders/{id}/details", detailsGroup(users, orders))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/orders/9/details")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status: got %d want 404", resp.StatusCode)
+	}
+}
+
+func TestStep_OptionalAnyError(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{err: status.Error(codes.Internal, "boom")}
+	mux := http.NewServeMux()
+	mux.Handle("GET /u/{id}", composition.Parallel2(
+		composition.Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
+		composition.Call(orders.ListOrders).Optional(),
+	).Map(func(_ context.Context, u *GetUserResponse, l *ListOrdersResponse) ProfileDTO {
+		if l != nil {
+			t.Errorf("optional step should yield nil, got %+v", l)
+		}
+		return ProfileDTO{Name: u.Name}
+	}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/u/1")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: got %d want 200", resp.StatusCode)
+	}
+}
+
+func TestGroupRoute_WithErrorMapper(t *testing.T) {
+	orders := &orderClient{err: status.Error(codes.NotFound, "x")}
+	mux := http.NewServeMux()
+	mux.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders).
+		WithErrorMapper(func(error) (int, map[string]string) {
+			return http.StatusTeapot, map[string]string{"code": "custom"}
+		}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/1/profile")
+	if resp.StatusCode != http.StatusTeapot {
+		t.Fatalf("status: got %d want 418", resp.StatusCode)
+	}
+}
+
+func TestApp_GroupOperations(t *testing.T) {
+	app := composition.New()
+	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, &orderClient{}).
+		Doc(composition.Doc{OperationID: "get-profile"}))
+
+	ops := app.Operations()
+	if len(ops) != 1 {
+		t.Fatalf("operations: %+v", ops)
+	}
+	op := ops[0]
+	if op.Method != http.MethodGet || op.Pattern != "/users/{id}/profile" || op.Doc.OperationID != "get-profile" {
+		t.Fatalf("operation: %+v", op)
+	}
+	// {id} is read by both steps but listed once.
+	if len(op.Params) != 2 || op.Params[0].Name != "id" || op.Params[1].Name != "limit" {
+		t.Fatalf("params: %+v", op.Params)
+	}
+	if op.ResponseDTO != reflect.TypeFor[ProfileDTO]() || op.ResponseProto != nil {
+		t.Fatalf("response: dto=%v proto=%v", op.ResponseDTO, op.ResponseProto)
+	}
+}
+
+func TestApp_GroupPathBinderMismatch_Panics(t *testing.T) {
+	app := composition.New()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic: path binder name absent from the pattern")
+		}
+	}()
+	app.Handle("GET /people/{pid}/profile", profileGroup(&mockClient{}, &orderClient{}))
 }
