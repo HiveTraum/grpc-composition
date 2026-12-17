@@ -31,10 +31,12 @@ type AggregateRoute struct {
 // assemble a combined response — Proxy doesn't fit because there is no
 // one-to-one HTTP↔gRPC mapping.
 //
-// The framework deliberately does not ship parallelism primitives:
-// errgroup, sourcegraph/conc, samber/ro and friends already cover that
-// space well. Inside the handler, use whichever concurrency model fits
-// your codebase.
+// For the common shapes — a few independent calls, or a chain where each
+// call depends on the previous one — prefer the typed groups ([Parallel2],
+// [Sequence2] and friends): no hand-written concurrency, typed results,
+// OpenAPI documentation. Aggregate is the escape hatch for everything
+// else; inside the handler, use whichever concurrency model fits your
+// codebase.
 //
 //	mux.Handle("GET /feed/{user_id}", composition.Aggregate(
 //	    func(ctx context.Context, r *http.Request) (any, error) {

@@ -9,9 +9,10 @@
 //
 // The document is plain data — adopters may post-process it (merge with
 // an existing contract, add servers or security schemes) before
-// serialization. Only routes registered via the App verb methods are
-// documented: [composition.Aggregate] endpoints and handlers on foreign
-// routers are opaque to the generator.
+// serialization. Routes registered via the App verb methods and group
+// routes ([composition.Parallel2], [composition.Sequence2], …) registered
+// via App.Handle are documented; [composition.Aggregate] endpoints and
+// handlers on foreign routers are opaque to the generator.
 package openapi
 
 import (

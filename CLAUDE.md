@@ -11,12 +11,14 @@
 - `README.md` — vision: scope, principles, Implementation Status, open questions
 - `app.go` — `App`: роутер (`Get`/`Post`/`Put`/`Patch`/`Delete`/`Handle`, сам `http.Handler`) + сквозные концерны (проброс метаданных), реестр операций (`Operations`) и boot-валидация path-биндеров
 - `composition.go`, `errors.go` — core: `Proxy`, `Route`, `Binder` (интерфейс) + `BinderFunc`, `PathExtractor`, gRPC→HTTP error mapping (включая `MapReasons`), protojson-опции сериализации
+- `group.go` — типизированные группы вызовов: шаги `Call`/`Then` (+ `.Optional(codes...)`), `Parallel2..4` / `Sequence2..4`, `GroupN.Map[Out]` → `GroupRoute` (документируется в `Operations`, валидируется при `App.Handle`). Арность в имени, т.к. variadic generics в Go нет; все биндеры всех шагов отрабатывают до первого gRPC-вызова
+- `aggregate.go` — `Aggregate`: escape hatch для ручных хендлеров (в OpenAPI не попадает)
 - `spec.go` — метаданные для генерации доков: `ParamSpec`/`BodySpec`, `Doc`, `OperationInfo`
 - `bind/` — биндеры (`Path`, `Query`, `Header`, `Body*` с лимитом размера, `Ctx` + типизированные `*Int32`/`*Int64`/`*Bool`/`*As`); каждый несёт спеку через `paramBinder`/`bodyBinder` (`binder.go`)
 - `openapi/` — генерация OpenAPI 3.1 из `App.Operations()`: документ (`openapi.go`), схемы из proto-дескрипторов (`protoschema.go`) и DTO-рефлексии (`reflectschema.go`); тесты — `openapi_test.go` там же
 - `composition_test.go` — все тесты ядра (внешний пакет `composition_test`)
 - `examples/basic/` — runnable end-to-end demo (real `.proto` + bufconn gRPC server), включая `/openapi.json`
-- `examples/multiservice/` — два независимых gRPC-сервера (`userpb`, `orderpb`, у каждого свой bufconn + `ClientConn`) за одним API: прокси в оба, параллельный fan-out (`errgroup`), последовательная композиция с optional-вызовом; тесты подменяют один бэкенд фейком
+- `examples/multiservice/` — два независимых gRPC-сервера (`userpb`, `orderpb`, у каждого свой bufconn + `ClientConn`) за одним API: прокси в оба, параллельный fan-out (`Parallel2`), последовательная композиция с optional-шагом (`Sequence2` + `Then(...).Optional(codes.NotFound)`); тесты подменяют один бэкенд фейком
 - `.github/workflows/ci.yml` — CI на push в `main` и PR: job `test` (gofmt, `go mod tidy` без диффа, `go vet`, `go build`, `go test -race`) и job `proto` (перегенерация `*.pb.go` protoc 3.21.12 из apt ubuntu-24.04 + плагины выше, падает при дрифте). Версия Go берётся из `go.mod`
 
 ## Operating rules
