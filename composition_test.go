@@ -254,9 +254,8 @@ func TestBodyJSONInto(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("ok", func(t *testing.T) {
-		resp, _ := http.Post(srv.URL+"/echo", "application/json",
+		resp := doPost(t, srv.URL+"/echo", "application/json",
 			strings.NewReader(`{"text":"hello"}`))
-		defer resp.Body.Close()
 		buf, _ := io.ReadAll(resp.Body)
 		got := strings.TrimSpace(string(buf))
 		if got != `"echo:HELLO"` {
@@ -265,14 +264,13 @@ func TestBodyJSONInto(t *testing.T) {
 	})
 
 	t.Run("apply error → 400", func(t *testing.T) {
-		resp, _ := http.Post(srv.URL+"/echo", "application/json",
+		resp := doPost(t, srv.URL+"/echo", "application/json",
 			strings.NewReader(`{"text":""}`))
-		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
 		var body composition.ProblemDetails
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if !strings.Contains(body.Detail, "text required") {
 			t.Fatalf("detail: got %q", body.Detail)
 		}
@@ -290,9 +288,8 @@ func TestBodyJSONMap(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Post(srv.URL+"/echo", "application/json",
+	resp := doPost(t, srv.URL+"/echo", "application/json",
 		strings.NewReader(`{"text":"hello"}`))
-	defer resp.Body.Close()
 	buf, _ := io.ReadAll(resp.Body)
 	got := strings.TrimSpace(string(buf))
 	if got != `"echo:HELLO"` {
@@ -314,9 +311,8 @@ func TestBody_CustomParse(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Post(srv.URL+"/raw", "text/plain",
+	resp := doPost(t, srv.URL+"/raw", "text/plain",
 		strings.NewReader("plain text body"))
-	defer resp.Body.Close()
 	buf, _ := io.ReadAll(resp.Body)
 	got := strings.TrimSpace(string(buf))
 	if got != `"echo:plain text body"` {
@@ -426,10 +422,9 @@ func TestPathString(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/abc-42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/abc-42")
 	var body GetUserResponse
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body.Id != "abc-42" {
 		t.Fatalf("id: got %q want %q", body.Id, "abc-42")
 	}
@@ -450,20 +445,18 @@ func TestQueryString(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("present", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search?q=alice")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search?q=alice")
 		var body NameResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Name != "alice" {
 			t.Fatalf("name: got %q want %q", body.Name, "alice")
 		}
 	})
 
 	t.Run("absent → empty string", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search")
 		var body NameResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Name != "" {
 			t.Fatalf("name: got %q want empty", body.Name)
 		}
@@ -480,33 +473,30 @@ func TestQueryInt32(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("ok", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search?page=7")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search?page=7")
 		var body SearchResponse
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Page != 7 {
 			t.Fatalf("page: got %d want 7", body.Page)
 		}
 	})
 
 	t.Run("empty leaves zero", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search")
 		var body SearchResponse
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Page != 0 {
 			t.Fatalf("page: got %d want 0 (default)", body.Page)
 		}
 	})
 
 	t.Run("bad input → 400 with prefix", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search?page=oops")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search?page=oops")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
 		var body composition.ProblemDetails
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if !strings.Contains(body.Detail, "page") {
 			t.Fatalf("detail: %q does not contain %q", body.Detail, "page")
 		}
@@ -524,18 +514,16 @@ func TestPathInt64_Bool(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("ok", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search/9999999999/true")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search/9999999999/true")
 		var body SearchResponse
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Big != 9999999999 || body.Published != true {
 			t.Fatalf("body: %+v", body)
 		}
 	})
 
 	t.Run("bad bool → 400", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/search/1/maybe")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/search/1/maybe")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
@@ -571,36 +559,32 @@ func TestPathEnum(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("by name", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels/LABEL_REQUIRED")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels/LABEL_REQUIRED")
 		var body LabelResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.L != descriptorpb.FieldDescriptorProto_LABEL_REQUIRED {
 			t.Fatalf("got %v want LABEL_REQUIRED", body.L)
 		}
 	})
 
 	t.Run("by number", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels/3") // LABEL_REPEATED
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels/3") // LABEL_REPEATED
 		var body LabelResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.L != descriptorpb.FieldDescriptorProto_LABEL_REPEATED {
 			t.Fatalf("got %v want LABEL_REPEATED", body.L)
 		}
 	})
 
 	t.Run("unknown name → 400", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels/NOPE")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels/NOPE")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
 	})
 
 	t.Run("unknown number → 400", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels/99")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels/99")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
@@ -608,8 +592,7 @@ func TestPathEnum(t *testing.T) {
 
 	t.Run("case-sensitive: lowercase rejected", func(t *testing.T) {
 		// Verifies strict matching: "label_required" is not a valid proto name.
-		resp, _ := http.Get(srv.URL + "/labels/label_required")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels/label_required")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400 (case-sensitive matching)", resp.StatusCode)
 		}
@@ -626,20 +609,18 @@ func TestQueryEnum(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("present by name", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels?l=LABEL_OPTIONAL")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels?l=LABEL_OPTIONAL")
 		var body LabelResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.L != descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL {
 			t.Fatalf("got %v want LABEL_OPTIONAL", body.L)
 		}
 	})
 
 	t.Run("absent → zero value", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels")
 		var body LabelResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		// Zero of the type — there is no enum value with number 0 in this
 		// enum, but the int32 zero value is what we expect with empty query.
 		if int32(body.L) != 0 {
@@ -648,8 +629,7 @@ func TestQueryEnum(t *testing.T) {
 	})
 
 	t.Run("bad value → 400", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/labels?l=NOPE")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/labels?l=NOPE")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
@@ -669,10 +649,9 @@ func TestPathAs_CustomParser(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/hex/ff")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/hex/ff")
 	var body SearchResponse
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body.Page != 255 {
 		t.Fatalf("page: got %d want 255", body.Page)
 	}
@@ -782,8 +761,7 @@ func TestRFC7807_BadRequest(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/42")
 
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status: got %d want 400", resp.StatusCode)
@@ -827,15 +805,14 @@ func TestRFC7807_ErrorInfo(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/42")
 
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("status: got %d want 429", resp.StatusCode)
 	}
 
 	var body composition.ProblemDetails
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body.Reason != "RATE_LIMIT_EXCEEDED" {
 		t.Fatalf("reason: got %q", body.Reason)
 	}
@@ -865,15 +842,14 @@ func TestRFC7807_5xx_RedactsDetails(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/42")
 
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status: got %d want 500", resp.StatusCode)
 	}
 
 	var body composition.ProblemDetails
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body.Detail != "internal error" {
 		t.Fatalf("detail must be redacted: got %q", body.Detail)
 	}
@@ -900,8 +876,7 @@ func TestWithErrorMapper_PerRoute(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/42")
 
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("status: got %d want 418 (per-route mapper)", resp.StatusCode)
@@ -911,7 +886,7 @@ func TestWithErrorMapper_PerRoute(t *testing.T) {
 	}
 
 	var body map[string]string
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body["legacy_code"] != "TEAPOT" {
 		t.Fatalf("body: %+v", body)
 	}
@@ -931,13 +906,12 @@ func TestSetDefaultErrorMapper(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/users/42")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/users/42")
 	if resp.StatusCode != 599 {
 		t.Fatalf("status: got %d want 599 (custom default)", resp.StatusCode)
 	}
 	var body map[string]string
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body["custom"] != "yes" {
 		t.Fatalf("body: %+v", body)
 	}
@@ -1006,8 +980,7 @@ func TestApp_NoForwarding_PassThrough(t *testing.T) {
 
 	req, _ := http.NewRequest("GET", srv.URL+"/echo/hi", nil)
 	req.Header.Set("Authorization", "Bearer x")
-	resp, _ := http.DefaultClient.Do(req)
-	defer resp.Body.Close()
+	doReq(t, req)
 
 	if len(client.captured) != 0 {
 		t.Fatalf("expected empty outgoing md, got %v", client.captured)
@@ -1029,8 +1002,7 @@ func TestApp_MetadataForward_MultipleValues(t *testing.T) {
 	req, _ := http.NewRequest("GET", srv.URL+"/echo/hi", nil)
 	req.Header.Add("Accept-Language", "en")
 	req.Header.Add("Accept-Language", "ru")
-	resp, _ := http.DefaultClient.Do(req)
-	defer resp.Body.Close()
+	doReq(t, req)
 
 	if got := client.captured.Get("accept-language"); len(got) != 2 || got[0] != "en" || got[1] != "ru" {
 		t.Fatalf("accept-language: %v", got)
@@ -1069,11 +1041,10 @@ func TestHeaderString(t *testing.T) {
 
 	req, _ := http.NewRequest("GET", srv.URL+"/h", nil)
 	req.Header.Set("X-Tenant-ID", "acme-co")
-	resp, _ := http.DefaultClient.Do(req)
-	defer resp.Body.Close()
+	resp := doReq(t, req)
 
 	var body HeaderResp
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if body.TenantID != "acme-co" {
 		t.Fatalf("tenant_id: %q", body.TenantID)
 	}
@@ -1094,13 +1065,12 @@ func TestHeader_RequiredMissing(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/h")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/h")
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status: got %d want 400", resp.StatusCode)
 	}
 	var body composition.ProblemDetails
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decodeJSON(t, resp, &body)
 	if !strings.Contains(body.Detail, "X-Tenant-ID") {
 		t.Fatalf("detail: %q", body.Detail)
 	}
@@ -1118,20 +1088,18 @@ func TestHeaderInt32(t *testing.T) {
 	t.Run("present", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", srv.URL+"/h", nil)
 		req.Header.Set("X-Rate-Limit", "100")
-		resp, _ := http.DefaultClient.Do(req)
-		defer resp.Body.Close()
+		resp := doReq(t, req)
 		var body HeaderResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Limit != 100 {
 			t.Fatalf("limit: %d", body.Limit)
 		}
 	})
 
 	t.Run("absent → zero", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/h")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/h")
 		var body HeaderResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Limit != 0 {
 			t.Fatalf("limit: got %d want 0", body.Limit)
 		}
@@ -1140,8 +1108,7 @@ func TestHeaderInt32(t *testing.T) {
 	t.Run("bad value → 400", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", srv.URL+"/h", nil)
 		req.Header.Set("X-Rate-Limit", "oops")
-		resp, _ := http.DefaultClient.Do(req)
-		defer resp.Body.Close()
+		resp := doReq(t, req)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
@@ -1161,38 +1128,34 @@ func TestPathFloat64_QueryFloat64(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("PathFloat64 ok", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/scale/0.5")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/scale/0.5")
 		var body HeaderResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Ratio != 0.5 {
 			t.Fatalf("ratio: %v", body.Ratio)
 		}
 	})
 
 	t.Run("PathFloat64 bad → 400", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/scale/oops")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/scale/oops")
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d", resp.StatusCode)
 		}
 	})
 
 	t.Run("QueryFloat64 absent", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/q")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/q")
 		var body HeaderResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Ratio != 0 {
 			t.Fatalf("ratio: %v want 0", body.Ratio)
 		}
 	})
 
 	t.Run("QueryFloat64 present", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/q?ratio=3.14")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/q?ratio=3.14")
 		var body HeaderResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.Ratio != 3.14 {
 			t.Fatalf("ratio: %v", body.Ratio)
 		}
@@ -1213,8 +1176,7 @@ func TestAggregate_ReturnsProtoMessage(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/agg")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/agg")
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status: got %d want 200", resp.StatusCode)
@@ -1242,8 +1204,7 @@ func TestAggregate_ReturnsCustomStruct(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/feed")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/feed")
 	buf, _ := io.ReadAll(resp.Body)
 	got := strings.TrimSpace(string(buf))
 	const want = `{"user":"alice","posts":["p1","p2"]}`
@@ -1262,8 +1223,7 @@ func TestAggregate_OnSuccess(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Post(srv.URL+"/resources", "application/json", nil)
-	defer resp.Body.Close()
+	resp := doPost(t, srv.URL+"/resources", "application/json", nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status: got %d want 201", resp.StatusCode)
 	}
@@ -1281,8 +1241,7 @@ func TestAggregate_GRPCError(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/agg")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/agg")
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status: got %d want 404", resp.StatusCode)
@@ -1291,7 +1250,7 @@ func TestAggregate_GRPCError(t *testing.T) {
 		t.Fatalf("content-type: %q", ct)
 	}
 	var prob composition.ProblemDetails
-	_ = json.NewDecoder(resp.Body).Decode(&prob)
+	decodeJSON(t, resp, &prob)
 	if prob.Detail != "thing missing" {
 		t.Fatalf("detail: %q", prob.Detail)
 	}
@@ -1307,14 +1266,13 @@ func TestAggregate_NonGRPCErrorMappedToInternal(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/agg")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/agg")
 
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status: got %d want 500", resp.StatusCode)
 	}
 	var prob composition.ProblemDetails
-	_ = json.NewDecoder(resp.Body).Decode(&prob)
+	decodeJSON(t, resp, &prob)
 	// 5xx redacts upstream detail — plain error message must NOT leak.
 	if strings.Contains(prob.Detail, "credentials") {
 		t.Fatalf("upstream detail leaked into 5xx: %q", prob.Detail)
@@ -1334,8 +1292,7 @@ func TestAggregate_WithErrorMapper(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/agg")
-	defer resp.Body.Close()
+	resp := doGet(t, srv.URL+"/agg")
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("status: got %d want 418", resp.StatusCode)
 	}
@@ -1364,10 +1321,9 @@ func TestHeaderEnum(t *testing.T) {
 	t.Run("present by name", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", srv.URL+"/e", nil)
 		req.Header.Set("X-Label", "LABEL_REPEATED")
-		resp, _ := http.DefaultClient.Do(req)
-		defer resp.Body.Close()
+		resp := doReq(t, req)
 		var body RoleResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.R != descriptorpb.FieldDescriptorProto_LABEL_REPEATED {
 			t.Fatalf("label: got %v", body.R)
 		}
@@ -1376,20 +1332,18 @@ func TestHeaderEnum(t *testing.T) {
 	t.Run("present by number", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", srv.URL+"/e", nil)
 		req.Header.Set("X-Label", "2") // LABEL_REQUIRED
-		resp, _ := http.DefaultClient.Do(req)
-		defer resp.Body.Close()
+		resp := doReq(t, req)
 		var body RoleResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if body.R != descriptorpb.FieldDescriptorProto_LABEL_REQUIRED {
 			t.Fatalf("label: got %v", body.R)
 		}
 	})
 
 	t.Run("absent → zero", func(t *testing.T) {
-		resp, _ := http.Get(srv.URL + "/e")
-		defer resp.Body.Close()
+		resp := doGet(t, srv.URL+"/e")
 		var body RoleResp
-		_ = json.NewDecoder(resp.Body).Decode(&body)
+		decodeJSON(t, resp, &body)
 		if int32(body.R) != 0 {
 			t.Fatalf("label: got %v want zero", body.R)
 		}
@@ -1398,8 +1352,7 @@ func TestHeaderEnum(t *testing.T) {
 	t.Run("invalid → 400", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", srv.URL+"/e", nil)
 		req.Header.Set("X-Label", "label_required") // lowercase rejected
-		resp, _ := http.DefaultClient.Do(req)
-		defer resp.Body.Close()
+		resp := doReq(t, req)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status: got %d want 400", resp.StatusCode)
 		}
@@ -1640,6 +1593,43 @@ type apiClient struct{}
 
 func (c *apiClient) Get(_ context.Context, _ *GetUserRequest, _ ...grpc.CallOption) (*apipb.Api, error) {
 	return &apipb.Api{}, nil
+}
+
+// doGet, doPost and doReq perform an HTTP request, fail the test on a
+// transport error and close the response body on test cleanup.
+func doGet(t *testing.T, url string) *http.Response {
+	t.Helper()
+	return mustResponse(t)(http.Get(url))
+}
+
+func doPost(t *testing.T, url, contentType string, body io.Reader) *http.Response {
+	t.Helper()
+	return mustResponse(t)(http.Post(url, contentType, body))
+}
+
+func doReq(t *testing.T, req *http.Request) *http.Response {
+	t.Helper()
+	return mustResponse(t)(http.DefaultClient.Do(req))
+}
+
+func mustResponse(t *testing.T) func(*http.Response, error) *http.Response {
+	t.Helper()
+	return func(resp *http.Response, err error) *http.Response {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("http: %v", err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+}
+
+// decodeJSON decodes the response body into v, failing the test on error.
+func decodeJSON(t *testing.T, resp *http.Response, v any) {
+	t.Helper()
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
 }
 
 func fetchJSONObject(t *testing.T, url string) map[string]any {
