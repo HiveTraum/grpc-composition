@@ -30,7 +30,7 @@
 ## Toolchain notes
 
 - `go.mod` указывает `go 1.27.0` — минимум задаётся **generic methods** (`App.Get` и Ко, `Map[Out]`, `WithErrorMapper[Body]`), фолбэка на 1.26 нет. С `GOTOOLCHAIN=auto` (дефолт) Go скачивает 1.27 и собирает корректно. **Не понижать** — локальный `/usr/local/go` (1.23.4) сломан, см. auto-memory `env-go-install-broken`.
-- `go vet ./...` ругается на `resp, _ := http.Get(...)` в `composition_test.go` («using resp before checking for errors») — это было и на 1.26, к переезду на 1.27 отношения не имеет.
+- `go vet ./...` чистый — держать так. HTTP-запросы в `composition_test.go` делать через хелперы `doGet`/`doPost`/`doReq` (fatal на transport error, тело закрывается в `t.Cleanup`) и декодировать через `decodeJSON`, а не `resp, _ := http.Get(...)`.
 - `protoc-gen-go` (v1.34.2) уже установлен в `/usr/local/bin/protoc-gen-go` (из официального release tarball protobuf-go).
 - `protoc-gen-go-grpc` (v1.5.1) уже установлен в `/usr/local/bin/protoc-gen-go-grpc` (собран из `/tmp/grpc-go-src/cmd/protoc-gen-go-grpc` с `GOTOOLCHAIN=go1.25.0`).
 - Если плагинов нет (свежее окружение): см. auto-memory `env-go-install-broken` — `go install` напрямую не работает, нужно либо pre-built binary, либо `GOTOOLCHAIN=go1.25.0 go build`.
