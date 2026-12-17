@@ -1,5 +1,7 @@
 # grpc-composition
 
+[![CI](https://github.com/HiveTraum/grpc-composition/actions/workflows/ci.yml/badge.svg)](https://github.com/HiveTraum/grpc-composition/actions/workflows/ci.yml)
+
 Lightweight Go framework for building an API Composition / BFF layer on top of unary gRPC services.
 
 This repository contains both the framework code and its product vision. For the current state of the implementation see the [Implementation Status](#implementation-status) section.
