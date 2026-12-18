@@ -31,14 +31,19 @@ import (
 // middleware and treating Ctx as infallible plumbing.
 //
 // A Ctx binder consumes no HTTP-visible input, so it carries no parameter
-// metadata and never appears in generated OpenAPI documents.
+// metadata and never appears in generated OpenAPI documents. The field it
+// fills is the server's: on a route with a JSON body it is cleared from
+// the body and left out of the body schema (see [ServerSet]).
 func Ctx[Req any, V any](get func(ctx context.Context) (V, error), setter func(*Req, V)) composition.Binder[Req] {
-	return composition.BinderFunc[Req](func(r *http.Request, req *Req) error {
-		v, err := get(r.Context())
-		if err != nil {
-			return fmt.Errorf("context: %w", err)
-		}
-		setter(req, v)
-		return nil
-	})
+	return contextBinder[Req]{
+		fn: func(r *http.Request, req *Req) error {
+			v, err := get(r.Context())
+			if err != nil {
+				return fmt.Errorf("context: %w", err)
+			}
+			setter(req, v)
+			return nil
+		},
+		fields: probeTyped(setter),
+	}
 }

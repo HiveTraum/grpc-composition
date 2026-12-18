@@ -255,12 +255,17 @@ func TestUI_CustomConfig(t *testing.T) {
 	}
 }
 
+// Fields filled by other binders of the route — here from the path and
+// the request context — are not the client's to send; ServerSet names the
+// ones probing cannot see (a message-typed field).
 func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
 		app.Put("/apis/{name}", c.Get,
-			bind.BodyJSON[apipb.Api](bind.ServerSet("name", "source_context")),
 			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+			bind.Ctx(func(context.Context) (string, error) { return "v1", nil },
+				func(req *apipb.Api, v string) { req.Version = v }),
+			bind.BodyJSON[apipb.Api](bind.ServerSet("source_context")),
 		)
 		app.Post("/apis", c.Get, bind.BodyJSON[apipb.Api]())
 	})
@@ -269,14 +274,13 @@ func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 	if trimmed.Ref != "" {
 		t.Fatalf("trimmed body must be inline, got ref %q", trimmed.Ref)
 	}
-	if _, ok := trimmed.Properties["name"]; ok {
-		t.Fatal("server-set field name is in the body schema")
+	for _, field := range []string{"name", "version", "sourceContext"} {
+		if _, ok := trimmed.Properties[field]; ok {
+			t.Fatalf("server-set field %s is in the body schema", field)
+		}
 	}
-	if _, ok := trimmed.Properties["sourceContext"]; ok {
-		t.Fatal("server-set field source_context is in the body schema")
-	}
-	if _, ok := trimmed.Properties["version"]; !ok {
-		t.Fatalf("client field version is missing: %+v", trimmed.Properties)
+	if _, ok := trimmed.Properties["syntax"]; !ok {
+		t.Fatalf("client field syntax is missing: %+v", trimmed.Properties)
 	}
 	if ref := trimmed.Properties["methods"].Items.Ref; ref != "#/components/schemas/google.protobuf.Method" {
 		t.Fatalf("nested messages stay shared components, got %q", ref)
@@ -284,8 +288,11 @@ func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 
 	// The same message as a full body elsewhere — and as the response —
 	// keeps every field.
-	full := doc.Components.Schemas["google.protobuf.Api"]
-	if _, ok := full.Properties["name"]; !ok {
+	full := doc.Paths["/apis"].Post.RequestBody.Content["application/json"].Schema
+	if full.Ref != "#/components/schemas/google.protobuf.Api" {
+		t.Fatalf("untrimmed body must stay a shared component, got %+v", full)
+	}
+	if _, ok := doc.Components.Schemas["google.protobuf.Api"].Properties["name"]; !ok {
 		t.Fatal("shared component lost the name field")
 	}
 }

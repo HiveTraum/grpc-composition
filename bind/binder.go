@@ -2,8 +2,10 @@ package bind
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/HiveTraum/grpc-composition"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -12,8 +14,93 @@ import (
 // plus the metadata exposed via [composition.ParamDocumenter] for
 // documentation generation.
 type paramBinder[Req any] struct {
-	fn   func(*http.Request, *Req) error
-	spec composition.ParamSpec
+	fn     func(*http.Request, *Req) error
+	spec   composition.ParamSpec
+	fields []string
+}
+
+// RequestFields implements [composition.FieldSetter].
+func (b paramBinder[Req]) RequestFields() []string {
+	return b.fields
+}
+
+// contextBinder is the [composition.Binder] behind [Ctx].
+type contextBinder[Req any] struct {
+	fn     func(*http.Request, *Req) error
+	fields []string
+}
+
+func (b contextBinder[Req]) Bind(r *http.Request, req *Req) error {
+	return b.fn(r, req)
+}
+
+// RequestFields implements [composition.FieldSetter].
+func (b contextBinder[Req]) RequestFields() []string {
+	return b.fields
+}
+
+// probeFields learns which request fields a setter fills by running it
+// once on an empty message and reporting the fields that became
+// populated. Only scalar fields are reported: a setter that builds a
+// nested message may fill just part of it, and claiming the whole field
+// would discard the rest from the body.
+//
+// Returns nil when Req is not a proto message or the setter panics on the
+// probe value.
+func probeFields[Req any](apply func(*Req)) (fields []string) {
+	req := new(Req)
+	m, ok := any(req).(proto.Message)
+	if !ok {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			fields = nil
+		}
+	}()
+	apply(req)
+	m.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if fd.Message() == nil && !fd.IsList() {
+			fields = append(fields, string(fd.Name()))
+		}
+		return true
+	})
+	return fields
+}
+
+// probeTyped is [probeFields] for a typed setter, fed a non-zero T.
+func probeTyped[Req any, T any](setter func(*Req, T)) []string {
+	v, ok := nonZero[T]()
+	if !ok {
+		return nil
+	}
+	return probeFields(func(req *Req) { setter(req, v) })
+}
+
+// nonZero builds a non-zero value of T for the kinds a setter can copy
+// straight into a scalar proto field; ok is false for the rest.
+func nonZero[T any]() (v T, ok bool) {
+	return v, fillNonZero(reflect.ValueOf(&v).Elem())
+}
+
+func fillNonZero(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("1")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.Array:
+		return v.Len() > 0 && fillNonZero(v.Index(0))
+	default:
+		return false
+	}
+	return true
 }
 
 func (b paramBinder[Req]) Bind(r *http.Request, req *Req) error {

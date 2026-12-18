@@ -47,16 +47,12 @@ func newApp(c *apiClient) *composition.App {
 		bind.QueryString("version", func(req *apipb.Api, v string) { req.Version = v }),
 	).Doc(composition.Doc{OperationID: "get-api", Summary: "Get an API", Description: "Looks it up by name."})
 	app.Put("/apis/{name}", c.Call,
-		bind.BodyJSON[apipb.Api](bind.ServerSet("name")),
+		bind.BodyJSON[apipb.Api](),
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		bind.Ctx(func(ctx context.Context) (string, error) {
 			tenant, _ := ctx.Value(tenantKey{}).(string)
 			return tenant, nil
-		}, func(req *apipb.Api, v string) {
-			if v != "" {
-				req.Version = v
-			}
-		}),
+		}, func(req *apipb.Api, v string) { req.Edition = v }),
 	).Doc(composition.Doc{OperationID: "put-api"})
 	app.Delete("/apis/{name}", c.Call,
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
@@ -146,8 +142,10 @@ func TestAddTools_InputSchema(t *testing.T) {
 	body := put["properties"].(map[string]any)[mcp.BodyArgument].(map[string]any)
 	bodyProps := body["properties"].(map[string]any)
 	assert.Contains(t, bodyProps, "version")
-	// bind.ServerSet("name"): the server fills it, the agent must not see it.
+	// Fields filled from the path and the context are the server's: the
+	// agent must not see them.
 	assert.NotContains(t, bodyProps, "name")
+	assert.NotContains(t, bodyProps, "edition")
 
 	// Nested messages are referenced from $defs, transitively, and no
 	// OpenAPI component reference leaks into the tool schema.
@@ -185,7 +183,7 @@ func TestCall_BodyGoesThroughBinders(t *testing.T) {
 		Name: "put-api",
 		Arguments: map[string]any{
 			"name": "billing",
-			"body": map[string]any{"name": "spoofed", "version": "v3", "methods": []any{map[string]any{"name": "Charge"}}},
+			"body": map[string]any{"name": "spoofed", "edition": "spoofed", "version": "v3", "methods": []any{map[string]any{"name": "Charge"}}},
 		},
 	})
 
@@ -193,6 +191,7 @@ func TestCall_BodyGoesThroughBinders(t *testing.T) {
 	require.False(t, res.IsError, text(t, res))
 	assert.Equal(t, "billing", client.got.Name)
 	assert.Equal(t, "v3", client.got.Version)
+	assert.Empty(t, client.got.Edition)
 	require.Len(t, client.got.Methods, 1)
 	assert.Equal(t, "Charge", client.got.Methods[0].Name)
 }
@@ -273,7 +272,7 @@ func TestWithRequest_FeedsUpstreamMiddleware(t *testing.T) {
 
 	res := call("acme")
 	require.False(t, res.IsError, text(t, res))
-	assert.Equal(t, "acme", client.got.Version)
+	assert.Equal(t, "acme", client.got.Edition)
 
 	res = call("")
 	assert.True(t, res.IsError)

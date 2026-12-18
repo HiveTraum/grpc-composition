@@ -26,7 +26,8 @@ func pathAs[Req any, T any](
 			setter(req, v)
 			return nil
 		},
-		spec: pathSpec(name, typ, format),
+		spec:   pathSpec(name, typ, format),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -52,7 +53,8 @@ func queryAs[Req any, T any](
 			setter(req, v)
 			return nil
 		},
-		spec: querySpec(name, typ, format),
+		spec:   querySpec(name, typ, format),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -77,7 +79,8 @@ func headerAs[Req any, T any](
 			setter(req, v)
 			return nil
 		},
-		spec: headerSpec(name, typ, format),
+		spec:   headerSpec(name, typ, format),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -159,7 +162,8 @@ func PathString[Req any](name string, setter func(*Req, string)) composition.Bin
 			setter(req, composition.PathParam(r, name))
 			return nil
 		},
-		spec: pathSpec(name, "string", ""),
+		spec:   pathSpec(name, "string", ""),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -202,7 +206,8 @@ func QueryString[Req any](name string, setter func(*Req, string)) composition.Bi
 			setter(req, r.URL.Query().Get(name))
 			return nil
 		},
-		spec: querySpec(name, "string", ""),
+		spec:   querySpec(name, "string", ""),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -286,7 +291,8 @@ func PathEnum[Req any, T protoEnum](name string, setter func(*Req, T)) compositi
 			setter(req, T(n))
 			return nil
 		},
-		spec: enumSpec[T](pathSpec(name, "string", "")),
+		spec:   enumSpec[T](pathSpec(name, "string", "")),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -311,7 +317,8 @@ func QueryEnum[Req any, T protoEnum](name string, setter func(*Req, T)) composit
 			setter(req, T(n))
 			return nil
 		},
-		spec: enumSpec[T](querySpec(name, "string", "")),
+		spec:   enumSpec[T](querySpec(name, "string", "")),
+		fields: probeTyped(setter),
 	}
 }
 
@@ -337,7 +344,8 @@ func HeaderEnum[Req any, T protoEnum](name string, setter func(*Req, T)) composi
 			setter(req, T(n))
 			return nil
 		},
-		spec: enumSpec[T](headerSpec(name, "string", "")),
+		spec:   enumSpec[T](headerSpec(name, "string", "")),
+		fields: probeTyped(setter),
 	}
 }
 

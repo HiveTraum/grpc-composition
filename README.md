@@ -228,7 +228,7 @@ bind.Body(func(data []byte, req *pb.Req) error {
 | `bind.BodyJSONMap[Req, DTO](apply)` | REST shape differs; mapping is infallible field-copy |
 | `bind.Body[Req](parse)` | Not JSON; user-supplied parser handles everything |
 
-Combine with other binders in one route — binders run in order:
+Combine with other binders in one route — body binders run first, the rest in the order listed:
 
 ```go
 app.Post("/orgs/{org_id}/members", orgClient.AddMember,
@@ -239,17 +239,27 @@ app.Post("/orgs/{org_id}/members", orgClient.AddMember,
 
 If any binder returns an error, the gRPC call does not happen and the client receives HTTP 400 with the message.
 
-**Fields the server fills itself.** With `bind.BodyJSON` the body *is* the proto request, so it also names the fields you fill from the path or from the request context. Declare them with `bind.ServerSet` (proto field names; a typo panics at startup):
+**Fields the server fills itself.** With `bind.BodyJSON` the body *is* the proto request, so it also carries the fields you fill from the path, the query or the request context. The framework treats those as the server's, without being told:
 
 ```go
 app.Patch("/orgs/current/products/{id}", products.Rename,
-    bind.BodyJSON[pb.RenameProductRequest](bind.ServerSet("organization_id", "product_id")),
+    bind.BodyJSON[pb.RenameProductRequest](),
     bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
     bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),
 )
 ```
 
-The listed fields are cleared after the body is decoded — whatever the client sent — and are left out of the body schema in the generated OpenAPI document and MCP tools.
+- `product_id` and `organization_id` are **cleared from the decoded body**, whatever the client sent — a client cannot smuggle another tenant's id through the body;
+- they are **left out of the body schema** in the generated OpenAPI document and MCP tools: the documented body is `{ name }`;
+- the **order of binders does not matter**: body binders always run first, then the other binders fill their fields.
+
+How it knows: each `bind` constructor runs its setter once, at construction, with a throwaway value on an empty message and notes which scalar field became populated. Setters are expected to be plain field assignments — keep side effects out of them.
+
+Probing cannot see everything: a hand-written `BinderFunc`, a setter taking a type it cannot construct (a struct or pointer, e.g. from `PathAs`), a setter that assigns only under some condition, or a message-typed field. Name those explicitly (proto field names; a typo panics at startup):
+
+```go
+bind.BodyJSON[pb.RenameProductRequest](bind.ServerSet("organization_id"))
+```
 
 `Body*` binders read at most **10 MiB** by default. Tune or disable via `bind.SetDefaultMaxBodyBytes(n)` at program start (`n <= 0` disables). An oversized body fails binding with `http.MaxBytesError` and surfaces as **HTTP 413**, not 400 — the same mapping applies if an upstream `http.MaxBytesReader` trips first.
 
@@ -489,7 +499,7 @@ app.Handle("/mcp", sdk.NewStreamableHTTPHandler(
 `AddTools(server, src, upstream, opts...)` only registers tools; the server and its transport (streamable HTTP, stdio) stay yours.
 
 - **Name and description** — `Doc.OperationID` is the tool name (without one: verb + pattern, `get_users_id`; a clash panics at registration), `Summary` / `Description` the tool description.
-- **Arguments** — path and query parameters are top-level arguments with the binder's schema; the JSON body is the single `body` argument, its schema taken from the proto descriptor or DTO type with referenced messages inlined under `$defs`. Fields declared with `bind.ServerSet` are absent. Header parameters are not exposed.
+- **Arguments** — path and query parameters are top-level arguments with the binder's schema; the JSON body is the single `body` argument, its schema taken from the proto descriptor or DTO type with referenced messages inlined under `$defs`. Fields the server fills itself (see [Request body](#request-body)) are absent. Header parameters are not exposed.
 - **Annotations** — `GET` is read-only, `DELETE` destructive, `GET` / `PUT` / `DELETE` idempotent.
 - **Execution** — a call is replayed as an in-process HTTP request against `upstream`, so it goes through the same binders, error mapping and serialization as a REST call. A response with status ≥ 400 becomes a tool error carrying the response body (the RFC 7807 problem by default).
 
@@ -767,7 +777,7 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | Functional Requirement | Status |
 |---|---|
 | OpenAPI UI: `openapi.Handler(doc)` serves the document, `openapi.UI(openapi.UIConfig{...})` serves a Swagger UI page for it (CDN assets pinned with SRI, self-hosting via `AssetsURL`) | ✅ Done |
-| `bind.ServerSet` — fields of a `BodyJSON` request the server fills itself: cleared after decoding, absent from generated body schemas | ✅ Done |
+| Server-set fields: fields of a `BodyJSON` request filled by the route's other binders (path, query, header, `Ctx`) are detected by probing the setter, cleared from the decoded body and absent from generated body schemas; body binders always run first; `bind.ServerSet` names the fields probing cannot see | ✅ Done |
 | MCP tools: `mcp.AddTools(server, app, upstream)` registers one tool per documented operation, replayed in-process through the same binders; `Exclude`, `ForwardHeaders`, `WithRequest` | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |

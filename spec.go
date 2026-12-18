@@ -49,10 +49,26 @@ type BodySpec struct {
 	// (bind.BodyJSONInto / bind.BodyJSONMap).
 	DTO reflect.Type
 	// ServerSet lists the top-level fields of Proto (proto field names)
-	// that the server fills itself and the client cannot supply
-	// (bind.ServerSet). Generated documents leave them out of the body
-	// schema.
+	// that the server fills itself and the client cannot supply. On a
+	// binder's own spec it holds the fields declared with bind.ServerSet;
+	// in [OperationInfo] it is the full set — those plus the fields the
+	// route's other binders fill ([FieldSetter]). Generated documents
+	// leave them out of the body schema.
 	ServerSet []string
+}
+
+// FieldSetter is implemented by binders that fill request fields from
+// outside the body — the path, the query, a header, the request context.
+// RequestFields reports them by proto field name.
+//
+// On a route that also has a body binder those fields belong to the
+// server: the route clears them from the decoded body and generated
+// documents leave them out of the body schema. The binders of the bind/
+// subpackage implement it by probing their setter once at construction;
+// a hand-written [BinderFunc] does not — declare its fields with
+// bind.ServerSet.
+type FieldSetter interface {
+	RequestFields() []string
 }
 
 // ParamDocumenter is implemented by binders that consume a named HTTP

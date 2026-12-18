@@ -60,21 +60,31 @@ type bodyOptions struct {
 }
 
 // ServerSet declares top-level fields of the request message (by proto
-// field name) that the server fills itself — typically from the path
-// ([Path]) or the request context ([Ctx]) — so the client must not supply
-// them in the body:
+// field name) that the server fills itself, so the client must not supply
+// them in the body.
+//
+// It is rarely needed. The binders of this package already report the
+// field their setter fills — [PathString], [QueryInt32], [Ctx] and the
+// rest probe the setter once, at construction, with a throwaway value on
+// an empty message — so in
 //
 //	app.Patch("/orgs/current/products/{id}", products.Rename,
-//	    bind.BodyJSON[pb.RenameProductRequest](bind.ServerSet("organization_id", "product_id")),
+//	    bind.BodyJSON[pb.RenameProductRequest](),
 //	    bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
 //	    bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),
 //	)
 //
-// The listed fields are cleared after the body is decoded, whatever the
-// client sent, and are left out of the body schema in generated documents
-// (OpenAPI, MCP tools). Keep the body binder ahead of the binders that
-// fill those fields, as with any body binder: decoding resets the message. A name that is not a field of the message panics when the
-// binder is constructed.
+// product_id and organization_id are server-set without being named.
+// Declare a field explicitly when probing cannot see it: a hand-written
+// [composition.BinderFunc], a setter taking a type the probe cannot
+// construct (a struct, a pointer — e.g. [PathAs] parsing into one), a
+// setter that assigns only under a condition the probe value fails, or a
+// message-typed field.
+//
+// Server-set fields are cleared from the decoded body, whatever the
+// client sent, before the other binders run, and are left out of the body
+// schema in generated documents (OpenAPI, MCP tools). A name that is not
+// a field of the message panics when the binder is constructed.
 func ServerSet(fields ...string) BodyOption {
 	return func(o *bodyOptions) {
 		o.serverSet = append(o.serverSet, fields...)
@@ -96,20 +106,18 @@ func ServerSet(fields ...string) BodyOption {
 // Duration, FieldMask), oneof variants and presence semantics are
 // handled correctly.
 //
-// Fields the server fills itself are declared with [ServerSet].
+// Fields that other binders of the route fill are cleared from the
+// decoded body; see [ServerSet].
 func BodyJSON[Req any, PReq protoPtr[Req]](opts ...BodyOption) composition.Binder[Req] {
 	var o bodyOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
 	desc := PReq(new(Req)).ProtoReflect().Descriptor()
-	serverSet := make([]protoreflect.FieldDescriptor, 0, len(o.serverSet))
 	for _, name := range o.serverSet {
-		fd := desc.Fields().ByName(protoreflect.Name(name))
-		if fd == nil {
+		if desc.Fields().ByName(protoreflect.Name(name)) == nil {
 			panic(fmt.Sprintf("bind: ServerSet(%q): %s has no such field", name, desc.FullName()))
 		}
-		serverSet = append(serverSet, fd)
 	}
 	return bodyBinder[Req]{
 		fn: func(r *http.Request, req *Req) error {
@@ -117,13 +125,9 @@ func BodyJSON[Req any, PReq protoPtr[Req]](opts ...BodyOption) composition.Binde
 			if err != nil {
 				return err
 			}
-			if err := protojson.Unmarshal(body, PReq(req)); err != nil {
-				return err
-			}
-			for _, fd := range serverSet {
-				PReq(req).ProtoReflect().Clear(fd)
-			}
-			return nil
+			// Clearing the server-set fields is the route's job: it knows
+			// the fields the other binders fill as well.
+			return protojson.Unmarshal(body, PReq(req))
 		},
 		spec: composition.BodySpec{Proto: PReq(new(Req)), ServerSet: o.serverSet},
 	}

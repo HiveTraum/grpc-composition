@@ -54,6 +54,7 @@ type Next[In, Out any] struct {
 // [Step]. Req and Resp are inferred from the method value, exactly as
 // with [Proxy]; the binders fill the request from the HTTP request.
 func Call[Req, Resp any](method UnaryMethod[Req, Resp], binders ...Binder[Req]) Step[*Resp] {
+	binders = arrangeBinders(binders)
 	return Step[*Resp]{
 		prepare: func(r *http.Request) (func(context.Context) (*Resp, error), error) {
 			req := new(Req)
@@ -83,6 +84,7 @@ func Call[Req, Resp any](method UnaryMethod[Req, Resp], binders ...Binder[Req]) 
 // If the previous step is [Next.Optional] / [Step.Optional] and was
 // skipped, from receives its zero value (a nil pointer).
 func Then[In, Req, Resp any](method UnaryMethod[Req, Resp], from func(in In, req *Req), binders ...Binder[Req]) Next[In, *Resp] {
+	binders = arrangeBinders(binders)
 	return Next[In, *Resp]{
 		prepare: func(r *http.Request) (func(context.Context, In) (*Resp, error), error) {
 			base := new(Req)
@@ -194,11 +196,8 @@ func specOf[Req any](binders []Binder[Req]) stepSpec {
 		if pd, ok := b.(ParamDocumenter); ok {
 			s.params = append(s.params, pd.ParamSpec())
 		}
-		if bd, ok := b.(BodyDocumenter); ok {
-			spec := bd.BodySpec()
-			s.body = &spec
-		}
 	}
+	s.body = bodySpecOf(binders)
 	return s
 }
 
