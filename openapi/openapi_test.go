@@ -296,3 +296,23 @@ func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 		t.Fatal("shared component lost the name field")
 	}
 }
+
+func TestGenerate_NoContentResponseHasNoSchema(t *testing.T) {
+	var c apiClient
+	doc := newDoc(t, func(app *composition.App) {
+		app.Delete("/apis/{name}", c.Get,
+			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+		).OnSuccess(http.StatusNoContent)
+	})
+
+	resp := doc.Paths["/apis/{name}"].Delete.Responses["204"]
+	if resp == nil {
+		t.Fatalf("missing 204 response: %+v", doc.Paths["/apis/{name}"].Delete.Responses)
+	}
+	if resp.Content != nil {
+		t.Fatalf("204 must not declare content: %+v", resp.Content)
+	}
+	if doc.Components != nil && doc.Components.Schemas["google.protobuf.Api"] != nil {
+		t.Fatalf("unused response schema must not be registered: %v", doc.Components.Schemas)
+	}
+}

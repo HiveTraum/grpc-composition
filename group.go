@@ -539,12 +539,8 @@ func (rt *GroupRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var be *bindError
 		if errors.As(err, &be) {
-			code := bindErrorStatus(be.err)
-			writeError(w, code, ProblemDetails{
-				Status: code,
-				Title:  http.StatusText(code),
-				Detail: "bind: " + be.err.Error(),
-			})
+			code, problem := bindProblem(be.err)
+			writeError(w, code, problem)
 			return
 		}
 		mapper := rt.errorMapper

@@ -328,12 +328,8 @@ func (rt *Route[Req, Resp]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req Req
 	for _, b := range rt.binders {
 		if err := b.Bind(r, &req); err != nil {
-			code := bindErrorStatus(err)
-			writeError(w, code, ProblemDetails{
-				Status: code,
-				Title:  http.StatusText(code),
-				Detail: "bind: " + err.Error(),
-			})
+			code, problem := bindProblem(err)
+			writeError(w, code, problem)
 			return
 		}
 	}
@@ -356,16 +352,56 @@ func (rt *Route[Req, Resp]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeResponse(w, rt.successStatus, resp, rt.marshalOptions())
 }
 
-// bindErrorStatus picks the HTTP status for a binder failure: 400 for
-// malformed input, except an oversized request body ([http.MaxBytesError],
-// produced by the bind.Body* size limit or an upstream
-// [http.MaxBytesReader]) which is 413.
-func bindErrorStatus(err error) int {
+// StatusError is a binder failure that carries its own HTTP status, for
+// binders that reject a request for a reason other than malformed input —
+// typically an authorization rule evaluated on the request (403), or a
+// precondition (409, 428). Create one with [Reject].
+type StatusError struct {
+	Status int
+	Detail string
+}
+
+func (e *StatusError) Error() string { return e.Detail }
+
+// Reject returns a binder error answered with the given HTTP status
+// instead of the default 400. The detail is written as-is to the RFC 7807
+// detail member, so it must be safe to show to the caller:
+//
+//	composition.BinderFunc[pb.DeleteUserRequest](func(r *http.Request, _ *pb.DeleteUserRequest) error {
+//	    if !isAdmin(r.Context()) {
+//	        return composition.Reject(http.StatusForbidden, "admins only")
+//	    }
+//	    return nil
+//	})
+//
+// Wrapping the error (fmt.Errorf with %w) keeps the status.
+func Reject(status int, detail string) error {
+	return &StatusError{Status: status, Detail: detail}
+}
+
+// bindProblem builds the response for a binder failure: 400 for malformed
+// input, 413 for an oversized request body ([http.MaxBytesError], produced
+// by the bind.Body* size limit or an upstream [http.MaxBytesReader]), and
+// the declared status for a [StatusError].
+func bindProblem(err error) (int, ProblemDetails) {
+	var rejected *StatusError
+	if errors.As(err, &rejected) {
+		return rejected.Status, ProblemDetails{
+			Status: rejected.Status,
+			Title:  http.StatusText(rejected.Status),
+			Detail: rejected.Detail,
+		}
+	}
+	code := http.StatusBadRequest
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
-		return http.StatusRequestEntityTooLarge
+		code = http.StatusRequestEntityTooLarge
 	}
-	return http.StatusBadRequest
+	return code, ProblemDetails{
+		Status: code,
+		Title:  http.StatusText(code),
+		Detail: "bind: " + err.Error(),
+	}
 }
 
 // writeError writes an error response. If the body is a [ProblemDetails],
@@ -385,6 +421,10 @@ func writeError(w http.ResponseWriter, status int, body any) {
 // is the expected path for any gRPC-generated response type. For non-proto
 // values (e.g. mock responses in tests) it falls back to [encoding/json].
 func writeResponse(w http.ResponseWriter, status int, resp any, marshal protojson.MarshalOptions) {
+	if !bodyAllowed(status) {
+		w.WriteHeader(status)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if pm, ok := resp.(proto.Message); ok {
 		data, err := marshal.Marshal(pm)
@@ -398,7 +438,17 @@ func writeResponse(w http.ResponseWriter, status int, resp any, marshal protojso
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// bodyAllowed reports whether a response with this status carries a body:
+// 204 and 304 do not, so nothing is serialized for them.
+func bodyAllowed(status int) bool {
+	return status != http.StatusNoContent && status != http.StatusNotModified
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
+	if !bodyAllowed(status) {
+		w.WriteHeader(status)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
