@@ -56,8 +56,50 @@ type RequestFunc func(ctx context.Context, call *sdk.CallToolRequest, r *http.Re
 type Option func(*options)
 
 type options struct {
-	exclude  map[string]bool
-	requests []RequestFunc
+	exclude   map[string]bool
+	requests  []RequestFunc
+	arguments []argument
+}
+
+type argument struct {
+	name   string
+	schema *openapi.Schema
+	apply  ArgumentFunc
+}
+
+// ArgumentFunc applies the value of a tool argument declared with
+// [Argument] to the replayed HTTP request.
+type ArgumentFunc func(r *http.Request, value json.RawMessage) error
+
+// Argument adds an optional argument to every tool that no route declares
+// — typically a cross-cutting choice the HTTP API takes from a header,
+// such as the tenant to act in. The argument is advertised in the input
+// schema of each tool; when a call provides it, apply receives the raw
+// JSON value and adjusts the replayed request. An absent or null argument
+// does not call apply.
+//
+//	mcp.Argument("organization_id",
+//	    &openapi.Schema{Type: "string", Format: "uuid", Description: "Organization to act in"},
+//	    func(r *http.Request, value json.RawMessage) error {
+//	        var id string
+//	        if err := json.Unmarshal(value, &id); err != nil {
+//	            return err
+//	        }
+//	        r.Header.Set("X-Organization-Id", id)
+//	        return nil
+//	    })
+//
+// A tool whose operation already has a path or query parameter with this
+// name, or whose name is [BodyArgument], keeps its own: the extra argument
+// is not added there and apply is not called. Arguments are applied in
+// registration order, after [ForwardHeaders] and [WithRequest] functions.
+func Argument(name string, schema *openapi.Schema, apply ArgumentFunc) Option {
+	if name == "" || schema == nil || apply == nil {
+		panic("mcp: Argument needs a name, a schema and an apply function")
+	}
+	return func(o *options) {
+		o.arguments = append(o.arguments, argument{name: name, schema: schema, apply: apply})
+	}
 }
 
 // Exclude keeps the named operations (by tool name) from becoming tools —
@@ -128,6 +170,7 @@ func AddTools(server *sdk.Server, src Source, upstream http.Handler, opts ...Opt
 			panic(fmt.Sprintf("mcp: tool %q is produced by both %q and %q; set distinct OperationIDs", op.name, prev, route))
 		}
 		seen[op.name] = route
+		op.extra = op.free(o.arguments)
 		server.AddTool(op.tool(), op.handler(upstream, o.requests))
 	}
 }
@@ -140,6 +183,25 @@ type operation struct {
 	// never disagree.
 	spec    *openapi.Operation
 	schemas map[string]*openapi.Schema
+	// extra are the [Argument] options whose names the operation leaves free.
+	extra []argument
+}
+
+func (o operation) free(arguments []argument) []argument {
+	taken := map[string]bool{BodyArgument: true}
+	for _, p := range o.info.Params {
+		if p.In == composition.InPath || p.In == composition.InQuery {
+			taken[p.Name] = true
+		}
+	}
+	var out []argument
+	for _, a := range arguments {
+		if !taken[a.name] {
+			taken[a.name] = true
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 type single composition.OperationInfo
@@ -227,6 +289,9 @@ func (o operation) inputSchema() json.RawMessage {
 		properties[BodyArgument] = body
 		required = append(required, BodyArgument)
 	}
+	for _, a := range o.extra {
+		properties[a.name] = a.schema
+	}
 
 	schema := map[string]any{"type": "object", "properties": properties}
 	if len(required) > 0 {
@@ -305,6 +370,15 @@ func (o operation) handler(upstream http.Handler, adjust []RequestFunc) sdk.Tool
 		for _, fn := range adjust {
 			if err := fn(ctx, call, r); err != nil {
 				return errorResult(err.Error()), nil
+			}
+		}
+		for _, a := range o.extra {
+			value, ok := args[a.name]
+			if !ok || string(value) == "null" {
+				continue
+			}
+			if err := a.apply(r, value); err != nil {
+				return errorResult(fmt.Sprintf("argument %q: %v", a.name, err)), nil
 			}
 		}
 

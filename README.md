@@ -284,6 +284,23 @@ app.Get("/services", servicesClient.ListServices,
 
 An error from the getter surfaces as HTTP 400 like any binder error. In practice a failing getter means the middleware that should have populated (or rejected) the request did not run — prefer rejecting unauthenticated requests in middleware and treating `Ctx` as infallible plumbing.
 
+### Rejecting a request from a binder
+
+A binder error is answered with HTTP 400 — it means malformed input. A binder that refuses a request for another reason returns `composition.Reject(status, detail)` and the response carries that status instead:
+
+```go
+adminsOnly := composition.BinderFunc[pb.DeleteUserRequest](func(r *http.Request, _ *pb.DeleteUserRequest) error {
+    if !authn.IsAdmin(r.Context()) {
+        return composition.Reject(http.StatusForbidden, "admins only")
+    }
+    return nil
+})
+
+app.Delete("/users/{id}", userClient.DeleteUser, bindDelete..., adminsOnly)
+```
+
+The detail is written to the RFC 7807 `detail` member as given (no `bind:` prefix), so keep it safe to show. A rejection wrapped by another binder — e.g. returned from a `bind.Ctx` getter — keeps its status. Use it for rules that depend on the route (who may call *this* operation, on *this* resource); authentication itself still belongs in middleware.
+
 ### Response mapping (intentional differentiation)
 
 ```go
@@ -303,6 +320,8 @@ Without `Map` — straight `protojson` (proto-by-default). With `Map` — your s
 app.Post("/users", userClient.CreateUser, bindCreate...).
     OnSuccess(http.StatusCreated)
 ```
+
+With `OnSuccess(http.StatusNoContent)` (or 304) the response is written without a body and without `Content-Type`, and the generated OpenAPI response declares no content.
 
 ### Response serialization options
 
@@ -515,6 +534,23 @@ mcp.AddTools(server, app, authMiddleware(app),
     mcp.Exclude("issue-token"),                             // operations an agent must not get
 )
 ```
+
+A choice the HTTP API takes from a header — the tenant to act in, say — can be offered to the agent as a tool argument. `mcp.Argument` adds it to the input schema of every tool and applies a provided value to the replayed request:
+
+```go
+mcp.Argument("tenant_id",
+    &openapi.Schema{Type: "string", Format: "uuid", Description: "Tenant to act in; defaults to the caller's own"},
+    func(r *http.Request, value json.RawMessage) error {
+        var id string
+        if err := json.Unmarshal(value, &id); err != nil {
+            return errors.New("must be a string")
+        }
+        r.Header.Set("X-Tenant-Id", id)
+        return nil
+    })
+```
+
+The argument is optional; an operation that already has a path or query parameter of that name keeps its own.
 
 The MCP SDK is imported by the `mcp` package only; applications that do not import it do not compile the SDK.
 
@@ -779,6 +815,9 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | OpenAPI UI: `openapi.Handler(doc)` serves the document, `openapi.UI(openapi.UIConfig{...})` serves a Swagger UI page for it (CDN assets pinned with SRI, self-hosting via `AssetsURL`) | ✅ Done |
 | Server-set fields: fields of a `BodyJSON` request filled by the route's other binders (path, query, header, `Ctx`) are detected by probing the setter, cleared from the decoded body and absent from generated body schemas; body binders always run first; `bind.ServerSet` names the fields probing cannot see | ✅ Done |
 | MCP tools: `mcp.AddTools(server, app, upstream)` registers one tool per documented operation, replayed in-process through the same binders; `Exclude`, `ForwardHeaders`, `WithRequest` | ✅ Done |
+| `composition.Reject(status, detail)` — a binder failure with its own HTTP status (403 for per-route authorization rules) instead of the default 400 | ✅ Done |
+| `mcp.Argument(name, schema, apply)` — an extra optional tool argument advertised in every input schema and applied to the replayed request | ✅ Done |
+| 204 / 304 success statuses are written without a body; OpenAPI declares no content for them | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |
 | Multipart / file upload (`bind.Multipart`) | ⏳ Planned |

@@ -2471,3 +2471,107 @@ func TestServerSet_UnknownFieldPanics(t *testing.T) {
 	}()
 	bind.BodyJSON[apipb.Api](bind.ServerSet("nmae"))
 }
+
+// ===== Binder rejections with their own status =====
+
+func TestBind_RejectStatus(t *testing.T) {
+	client := &mockClient{}
+	admins := composition.BinderFunc[GetUserRequest](func(r *http.Request, _ *GetUserRequest) error {
+		if r.Header.Get("X-Role") != "admin" {
+			return composition.Reject(http.StatusForbidden, "admins only")
+		}
+		return nil
+	})
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
+		admins,
+	))
+	// A rejection wrapped by another binder keeps its status.
+	mux.Handle("GET /me", composition.Proxy(client.GetUser,
+		bind.Ctx(
+			func(context.Context) (string, error) {
+				return "", composition.Reject(http.StatusUnauthorized, "sign in first")
+			},
+			func(req *GetUserRequest, v string) { req.Id = v },
+		),
+	))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		path   string
+		status int
+		detail string
+	}{
+		{"/users/42", http.StatusForbidden, "admins only"},
+		{"/me", http.StatusUnauthorized, "sign in first"},
+	} {
+		resp := doGet(t, srv.URL+tc.path)
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s status: got %d want %d", tc.path, resp.StatusCode, tc.status)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
+			t.Fatalf("%s content type: %q", tc.path, ct)
+		}
+		var prob composition.ProblemDetails
+		decodeJSON(t, resp, &prob)
+		if prob.Status != tc.status || prob.Detail != tc.detail || prob.Title != http.StatusText(tc.status) {
+			t.Fatalf("%s problem: %+v", tc.path, prob)
+		}
+	}
+}
+
+func TestGroup_RejectStatus(t *testing.T) {
+	client := &mockClient{}
+	route := composition.Parallel2(
+		composition.Call(client.GetUser, composition.BinderFunc[GetUserRequest](func(*http.Request, *GetUserRequest) error {
+			return composition.Reject(http.StatusForbidden, "admins only")
+		})),
+		composition.Call(client.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
+	).Map(func(_ context.Context, a, _ *GetUserResponse) *GetUserResponse { return a })
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /users/{id}", route)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/42")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status: got %d want 403", resp.StatusCode)
+	}
+	var prob composition.ProblemDetails
+	decodeJSON(t, resp, &prob)
+	if prob.Detail != "admins only" {
+		t.Fatalf("detail: %q", prob.Detail)
+	}
+}
+
+// ===== Bodiless success statuses =====
+
+func TestProxy_NoContentHasNoBody(t *testing.T) {
+	client := &wrapperClient{}
+	mux := http.NewServeMux()
+	mux.Handle("DELETE /echo/{v}", composition.Proxy(client.Echo,
+		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
+	).OnSuccess(http.StatusNoContent))
+	mux.Handle("DELETE /dto/{v}", composition.Proxy(client.Echo,
+		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
+	).Map(func(v *wrapperspb.StringValue) map[string]string { return map[string]string{"v": v.Value} }).
+		OnSuccess(http.StatusNoContent))
+
+	for _, path := range []string{"/echo/x", "/dto/x"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, path, nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s status: got %d want 204", path, rec.Code)
+		}
+		if rec.Body.Len() != 0 {
+			t.Fatalf("%s body must be empty, got %q", path, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "" {
+			t.Fatalf("%s content type must be unset, got %q", path, ct)
+		}
+	}
+}

@@ -195,11 +195,13 @@ func (g *generator) operation(op composition.OperationInfo) *Operation {
 		}
 	}
 
+	success := &Response{Description: http.StatusText(op.SuccessStatus)}
+	// 204 and 304 are written without a body.
+	if op.SuccessStatus != http.StatusNoContent && op.SuccessStatus != http.StatusNotModified {
+		success.Content = map[string]*MediaType{"application/json": {Schema: g.responseSchema(op)}}
+	}
 	o.Responses = map[string]*Response{
-		strconv.Itoa(op.SuccessStatus): {
-			Description: http.StatusText(op.SuccessStatus),
-			Content:     map[string]*MediaType{"application/json": {Schema: g.responseSchema(op)}},
-		},
+		strconv.Itoa(op.SuccessStatus): success,
 		// Every error path goes through the route's error mapper; the
 		// default mapper produces RFC 7807 problem details.
 		"default": {

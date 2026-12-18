@@ -20,6 +20,7 @@ import (
 	"github.com/HiveTraum/grpc-composition"
 	"github.com/HiveTraum/grpc-composition/bind"
 	"github.com/HiveTraum/grpc-composition/mcp"
+	"github.com/HiveTraum/grpc-composition/openapi"
 )
 
 // apiClient is a mock unary client over apipb.Api — a real proto3 message
@@ -338,4 +339,66 @@ func TestForwardHeaders(t *testing.T) {
 	assert.Equal(t, "Bearer t0ken", seen.Get("Authorization"))
 	assert.Equal(t, "acme", seen.Get("X-Tenant"))
 	assert.Empty(t, seen.Get("X-Secret"))
+}
+
+func TestArgument_AdvertisedAndApplied(t *testing.T) {
+	client := &apiClient{}
+	app := newApp(client)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		app.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tenantKey{}, r.Header.Get("X-Tenant"))))
+	})
+	applied := 0
+	session := connect(t, func(s *sdk.Server) {
+		mcp.AddTools(s, app, upstream,
+			mcp.Argument("tenant", &openapi.Schema{Type: "string", Description: "Tenant to act in"},
+				func(r *http.Request, value json.RawMessage) error {
+					applied++
+					var tenant string
+					if err := json.Unmarshal(value, &tenant); err != nil {
+						return errors.New("must be a string")
+					}
+					r.Header.Set("X-Tenant", tenant)
+					return nil
+				}),
+			// The operation's own "version" query parameter wins.
+			mcp.Argument("version", &openapi.Schema{Type: "integer"},
+				func(*http.Request, json.RawMessage) error { return errors.New("must not be called") }),
+		)
+	})
+
+	byName := tools(t, session)
+	for _, name := range []string{"get-api", "put-api"} {
+		properties := schemaOf(t, byName[name])["properties"].(map[string]any)
+		assert.Equal(t, map[string]any{"type": "string", "description": "Tenant to act in"}, properties["tenant"], name)
+		assert.NotContains(t, schemaOf(t, byName[name])["required"], "tenant", name)
+	}
+	version := schemaOf(t, byName["get-api"])["properties"].(map[string]any)["version"].(map[string]any)
+	assert.Equal(t, "string", version["type"])
+
+	res, err := session.CallTool(t.Context(), &sdk.CallToolParams{
+		Name:      "put-api",
+		Arguments: map[string]any{"name": "billing", "body": map[string]any{}, "tenant": "acme"},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError, text(t, res))
+	assert.Equal(t, "acme", client.got.Edition)
+
+	res, err = session.CallTool(t.Context(), &sdk.CallToolParams{
+		Name:      "get-api",
+		Arguments: map[string]any{"name": "billing", "version": "v2"},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError, text(t, res))
+	assert.Equal(t, "v2", client.got.Version)
+	assert.Equal(t, 1, applied, "an absent argument is not applied")
+
+	client.got = nil
+	res, err = session.CallTool(t.Context(), &sdk.CallToolParams{
+		Name:      "get-api",
+		Arguments: map[string]any{"name": "billing", "tenant": 7},
+	})
+	require.NoError(t, err)
+	assert.True(t, res.IsError)
+	assert.Equal(t, `argument "tenant": must be a string`, text(t, res))
+	assert.Nil(t, client.got)
 }
