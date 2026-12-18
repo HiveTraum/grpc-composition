@@ -421,11 +421,8 @@ app.Get("/users/{id}", users.GetUser,
 ).Doc(composition.Doc{OperationID: "get-user", Summary: "Get a user by id", Tags: []string{"users"}})
 
 doc := openapi.Generate(app, openapi.Info{Title: "users", Version: "1.0.0"})
-data, _ := json.Marshal(doc)
-app.Handle("GET /openapi.json", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-    w.Header().Set("Content-Type", "application/json")
-    _, _ = w.Write(data)
-}))
+app.Handle("GET /openapi.json", openapi.Handler(doc)) // the document as JSON
+app.Handle("GET /docs", openapi.UI(openapi.UIConfig{})) // Swagger UI for it
 ```
 
 What goes into the document:
@@ -436,7 +433,19 @@ What goes into the document:
 - **Responses** — the success schema comes from the proto response descriptor following protojson rules (lowerCamel field names, 64-bit integers as strings, enums as name strings, well-known types like `Timestamp` as `date-time` strings; the route's marshal options are respected — `UseProtoNames`, `UseEnumNumbers`), or from the `Map` DTO type following encoding/json rules. Every operation also carries a `default` error response with the RFC 7807 `ProblemDetails` schema.
 - **Components** — message schemas are shared via `$ref`, keyed by the proto full name (`userpb.User`) or the Go type name for DTOs; recursive messages are handled.
 
-The document is plain data — post-process it (servers, security schemes, merging with an existing contract) before serialization.
+The document is plain data — post-process it (servers, security schemes, merging with an existing contract) before handing it to `openapi.Handler`, which serializes it once.
+
+**Interactive docs.** `openapi.UI` serves a single static HTML page with [Swagger UI](https://swagger.io/tools/swagger-ui/) pointed at the document. Nothing is embedded in the binary and no dependency is added: the browser loads the pinned `swagger-ui-dist` release (`openapi.SwaggerUIVersion`) from unpkg.com, guarded by Subresource Integrity hashes.
+
+```go
+openapi.UI(openapi.UIConfig{
+    SpecURL:   "/openapi.json",   // default; where the browser fetches the document
+    Title:     "Users API",       // page title
+    AssetsURL: "/static/swagger", // optional: self-hosted swagger-ui-dist (air-gapped, strict CSP)
+})
+```
+
+Both handlers are plain `http.Handler`s, so they mount on any router and can sit behind your own auth middleware — the page exposes the whole API surface, keep it off the public internet if the contract is not public.
 
 **Boot-time pattern validation.** Since binders declare their parameters, registration can validate them: a path binder whose parameter has no matching `{name}` segment in the route pattern now panics at startup instead of yielding a 400 on the first request.
 
@@ -702,6 +711,7 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 
 | Functional Requirement | Status |
 |---|---|
+| OpenAPI UI: `openapi.Handler(doc)` serves the document, `openapi.UI(openapi.UIConfig{...})` serves a Swagger UI page for it (CDN assets pinned with SRI, self-hosting via `AssetsURL`) | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |
 | Multipart / file upload (`bind.Multipart`) | ⏳ Planned |
@@ -745,7 +755,7 @@ All decisions resolve at route construction time; the runtime hot path runs only
 ```
 /                // composition: App, Proxy, Route, groups (Parallel*/Sequence*), Aggregate, error mapping
 /bind            // binders: Path, Query, Header, Body*, Ctx + typed sugar
-/openapi         // OpenAPI 3.1 document generation from binder metadata
+/openapi         // OpenAPI 3.1 document generation from binder metadata + handlers serving it (JSON, Swagger UI)
 /examples/basic         // runnable end-to-end demo (real .proto + bufconn)
 /examples/multiservice  // two independent gRPC services behind one API: proxies, Parallel2 fan-out, Sequence2 with an optional step
 ```

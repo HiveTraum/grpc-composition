@@ -15,9 +15,9 @@
 - `aggregate.go` — `Aggregate`: escape hatch для ручных хендлеров (в OpenAPI не попадает)
 - `spec.go` — метаданные для генерации доков: `ParamSpec`/`BodySpec`, `Doc`, `OperationInfo`
 - `bind/` — биндеры (`Path`, `Query`, `Header`, `Body*` с лимитом размера, `Ctx` + типизированные `*Int32`/`*Int64`/`*Bool`/`*As`); каждый несёт спеку через `paramBinder`/`bodyBinder` (`binder.go`)
-- `openapi/` — генерация OpenAPI 3.1 из `App.Operations()`: документ (`openapi.go`), схемы из proto-дескрипторов (`protoschema.go`) и DTO-рефлексии (`reflectschema.go`); тесты — `openapi_test.go` там же
+- `openapi/` — генерация OpenAPI 3.1 из `App.Operations()`: документ (`openapi.go`), схемы из proto-дескрипторов (`protoschema.go`) и DTO-рефлексии (`reflectschema.go`), HTTP-хендлеры `Handler` (JSON) и `UI` (страница Swagger UI, ассеты с CDN по закреплённой `SwaggerUIVersion` + SRI-хеши из npm-тарбола — при апгрейде версии пересчитать оба хеша) в `ui.go`; тесты — `openapi_test.go` там же
 - `composition_test.go` — все тесты ядра (внешний пакет `composition_test`)
-- `examples/basic/` — runnable end-to-end demo (real `.proto` + bufconn gRPC server), включая `/openapi.json`
+- `examples/basic/` — runnable end-to-end demo (real `.proto` + bufconn gRPC server), включая `/openapi.json` и `/docs` (Swagger UI)
 - `examples/multiservice/` — два независимых gRPC-сервера (`userpb`, `orderpb`, у каждого свой bufconn + `ClientConn`) за одним API: прокси в оба, параллельный fan-out (`Parallel2`), последовательная композиция с optional-шагом (`Sequence2` + `Then(...).Optional(codes.NotFound)`); тесты подменяют один бэкенд фейком
 - `.github/workflows/ci.yml` — CI на push в `main` и PR: job `test` (gofmt, `go mod tidy` без диффа, `go vet`, `go build`, `go test -race`) и job `proto` (перегенерация `*.pb.go` protoc 3.21.12 из apt ubuntu-24.04 + плагины выше, падает при дрифте). Версия Go берётся из `go.mod`
 

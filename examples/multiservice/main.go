@@ -16,11 +16,13 @@
 //	# Sequential composition: the order says which user to fetch.
 //	curl localhost:8080/orders/o-1/details
 //	curl localhost:8080/orders/o-9/details   # customer was deleted → "customer": null
+//
+// Generated docs: the OpenAPI 3.1 document is at localhost:8080/openapi.json,
+// Swagger UI for it at http://localhost:8080/docs.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -218,14 +220,10 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	// GET /openapi.json — components carry schemas from both proto packages;
 	// the group endpoints are documented with their path parameter and DTO.
 	doc := openapi.Generate(app, openapi.Info{Title: "multiservice example", Version: "0.1.0"})
-	spec, err := json.Marshal(doc)
-	if err != nil {
-		log.Fatalf("openapi: %v", err)
-	}
-	app.Handle("GET /openapi.json", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(spec)
-	}))
+	app.Handle("GET /openapi.json", openapi.Handler(doc))
+
+	// GET /docs — Swagger UI rendering the document above.
+	app.Handle("GET /docs", openapi.UI(openapi.UIConfig{Title: "multiservice example"}))
 
 	return app
 }
