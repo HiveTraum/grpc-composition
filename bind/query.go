@@ -32,6 +32,7 @@ func Query[Req any](name string, setter func(*Req, string) error) composition.Bi
 		fn: func(r *http.Request, req *Req) error {
 			return setter(req, r.URL.Query().Get(name))
 		},
-		spec: querySpec(name, "string", ""),
+		spec:   querySpec(name, "string", ""),
+		fields: probeFields(func(req *Req) { _ = setter(req, "1") }),
 	}
 }

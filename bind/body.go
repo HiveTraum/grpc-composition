@@ -2,6 +2,7 @@ package bind
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"github.com/HiveTraum/grpc-composition"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // protoPtr constrains PReq to be a pointer to Req that also satisfies
@@ -50,6 +52,45 @@ func readBody(r *http.Request) ([]byte, error) {
 	return data, nil
 }
 
+// BodyOption tunes [BodyJSON].
+type BodyOption func(*bodyOptions)
+
+type bodyOptions struct {
+	serverSet []string
+}
+
+// ServerSet declares top-level fields of the request message (by proto
+// field name) that the server fills itself, so the client must not supply
+// them in the body.
+//
+// It is rarely needed. The binders of this package already report the
+// field their setter fills — [PathString], [QueryInt32], [Ctx] and the
+// rest probe the setter once, at construction, with a throwaway value on
+// an empty message — so in
+//
+//	app.Patch("/orgs/current/products/{id}", products.Rename,
+//	    bind.BodyJSON[pb.RenameProductRequest](),
+//	    bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
+//	    bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),
+//	)
+//
+// product_id and organization_id are server-set without being named.
+// Declare a field explicitly when probing cannot see it: a hand-written
+// [composition.BinderFunc], a setter taking a type the probe cannot
+// construct (a struct, a pointer — e.g. [PathAs] parsing into one), a
+// setter that assigns only under a condition the probe value fails, or a
+// message-typed field.
+//
+// Server-set fields are cleared from the decoded body, whatever the
+// client sent, before the other binders run, and are left out of the body
+// schema in generated documents (OpenAPI, MCP tools). A name that is not
+// a field of the message panics when the binder is constructed.
+func ServerSet(fields ...string) BodyOption {
+	return func(o *bodyOptions) {
+		o.serverSet = append(o.serverSet, fields...)
+	}
+}
+
 // BodyJSON parses the HTTP request body as protojson directly into the
 // protobuf request message. Use when the REST body shape matches the
 // proto shape one-to-one — most common case.
@@ -64,16 +105,31 @@ func readBody(r *http.Request) ([]byte, error) {
 // protojson is used (not encoding/json) so well-known types (Timestamp,
 // Duration, FieldMask), oneof variants and presence semantics are
 // handled correctly.
-func BodyJSON[Req any, PReq protoPtr[Req]]() composition.Binder[Req] {
+//
+// Fields that other binders of the route fill are cleared from the
+// decoded body; see [ServerSet].
+func BodyJSON[Req any, PReq protoPtr[Req]](opts ...BodyOption) composition.Binder[Req] {
+	var o bodyOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	desc := PReq(new(Req)).ProtoReflect().Descriptor()
+	for _, name := range o.serverSet {
+		if desc.Fields().ByName(protoreflect.Name(name)) == nil {
+			panic(fmt.Sprintf("bind: ServerSet(%q): %s has no such field", name, desc.FullName()))
+		}
+	}
 	return bodyBinder[Req]{
 		fn: func(r *http.Request, req *Req) error {
 			body, err := readBody(r)
 			if err != nil {
 				return err
 			}
+			// Clearing the server-set fields is the route's job: it knows
+			// the fields the other binders fill as well.
 			return protojson.Unmarshal(body, PReq(req))
 		},
-		spec: composition.BodySpec{Proto: PReq(new(Req))},
+		spec: composition.BodySpec{Proto: PReq(new(Req)), ServerSet: o.serverSet},
 	}
 }
 

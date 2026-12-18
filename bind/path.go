@@ -40,6 +40,7 @@ func Path[Req any](name string, setter func(*Req, string) error) composition.Bin
 		fn: func(r *http.Request, req *Req) error {
 			return setter(req, composition.PathParam(r, name))
 		},
-		spec: pathSpec(name, "string", ""),
+		spec:   pathSpec(name, "string", ""),
+		fields: probeFields(func(req *Req) { _ = setter(req, "1") }),
 	}
 }

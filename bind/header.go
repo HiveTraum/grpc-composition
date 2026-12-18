@@ -25,7 +25,8 @@ func Header[Req any](name string, setter func(*Req, string) error) composition.B
 		fn: func(r *http.Request, req *Req) error {
 			return setter(req, r.Header.Get(name))
 		},
-		spec: headerSpec(name, "string", ""),
+		spec:   headerSpec(name, "string", ""),
+		fields: probeFields(func(req *Req) { _ = setter(req, "1") }),
 	}
 }
 
@@ -43,6 +44,7 @@ func HeaderString[Req any](name string, setter func(*Req, string)) composition.B
 			setter(req, r.Header.Get(name))
 			return nil
 		},
-		spec: headerSpec(name, "string", ""),
+		spec:   headerSpec(name, "string", ""),
+		fields: probeTyped(setter),
 	}
 }

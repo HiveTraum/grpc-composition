@@ -14,10 +14,12 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // Binder populates a typed request value from an [*http.Request].
@@ -119,7 +121,8 @@ type Route[Req, Resp any] struct {
 
 // Proxy returns a [Route] that:
 //
-//  1. constructs a *Req via the given binders (applied in order)
+//  1. constructs a *Req via the given binders (applied in order, body
+//     binders first — see [FieldSetter])
 //  2. invokes the gRPC method with r.Context()
 //  3. serializes the response via protojson on success,
 //     or maps a gRPC error via [DefaultErrorMapper] on failure
@@ -132,9 +135,86 @@ func Proxy[Req, Resp any](
 ) *Route[Req, Resp] {
 	return &Route[Req, Resp]{
 		method:        method,
-		binders:       binders,
+		binders:       arrangeBinders(binders),
 		successStatus: http.StatusOK,
 	}
+}
+
+// bodySpecOf returns the spec of the body binder among binders — nil
+// without one — with ServerSet widened to every field the other binders
+// fill.
+func bodySpecOf[Req any](binders []Binder[Req]) *BodySpec {
+	var body *BodySpec
+	var fields []string
+	for _, b := range binders {
+		if bd, ok := b.(BodyDocumenter); ok {
+			spec := bd.BodySpec()
+			body = &spec
+		}
+		if fs, ok := b.(FieldSetter); ok {
+			fields = append(fields, fs.RequestFields()...)
+		}
+	}
+	if body == nil {
+		return nil
+	}
+	for _, f := range fields {
+		if !slices.Contains(body.ServerSet, f) {
+			body.ServerSet = append(body.ServerSet, f)
+		}
+	}
+	return body
+}
+
+// arrangeBinders makes the result independent of the order binders were
+// listed in: body binders run first, then the server-set fields are
+// cleared from whatever the body carried, then the remaining binders fill
+// them. The path, the query and the request context therefore always win
+// over the body.
+func arrangeBinders[Req any](binders []Binder[Req]) []Binder[Req] {
+	body := bodySpecOf(binders)
+	if body == nil {
+		return binders
+	}
+	ordered := make([]Binder[Req], 0, len(binders)+1)
+	var rest []Binder[Req]
+	for _, b := range binders {
+		if _, ok := b.(BodyDocumenter); ok {
+			ordered = append(ordered, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	if guard := serverSetGuard[Req](body.ServerSet); guard != nil {
+		ordered = append(ordered, guard)
+	}
+	return append(ordered, rest...)
+}
+
+// serverSetGuard returns a binder clearing the named fields of a proto
+// request, or nil when there is nothing to clear.
+func serverSetGuard[Req any](names []string) Binder[Req] {
+	prototype, ok := any(new(Req)).(proto.Message)
+	if !ok || len(names) == 0 {
+		return nil
+	}
+	fields := prototype.ProtoReflect().Descriptor().Fields()
+	var guarded []protoreflect.FieldDescriptor
+	for _, name := range names {
+		if fd := fields.ByName(protoreflect.Name(name)); fd != nil {
+			guarded = append(guarded, fd)
+		}
+	}
+	if len(guarded) == 0 {
+		return nil
+	}
+	return BinderFunc[Req](func(_ *http.Request, req *Req) error {
+		m := any(req).(proto.Message).ProtoReflect()
+		for _, fd := range guarded {
+			m.Clear(fd)
+		}
+		return nil
+	})
 }
 
 // Map installs a response transformer applied between the gRPC call and
@@ -223,11 +303,8 @@ func (rt *Route[Req, Resp]) operationInfo() OperationInfo {
 		if pd, ok := b.(ParamDocumenter); ok {
 			info.Params = append(info.Params, pd.ParamSpec())
 		}
-		if bd, ok := b.(BodyDocumenter); ok {
-			spec := bd.BodySpec()
-			info.Body = &spec
-		}
 	}
+	info.Body = bodySpecOf(rt.binders)
 	switch {
 	case rt.mapOut != nil:
 		info.ResponseDTO = rt.mapOut

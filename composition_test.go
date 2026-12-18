@@ -21,6 +21,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/apipb"
+	"google.golang.org/protobuf/types/known/sourcecontextpb"
+	"google.golang.org/protobuf/types/known/typepb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/HiveTraum/grpc-composition"
@@ -2332,4 +2334,140 @@ func TestApp_GroupPathBinderMismatch_Panics(t *testing.T) {
 		}
 	}()
 	app.Handle("GET /people/{pid}/profile", profileGroup(&mockClient{}, &orderClient{}))
+}
+
+type apiEchoClient struct{}
+
+func (apiEchoClient) Echo(_ context.Context, req *apipb.Api, _ ...grpc.CallOption) (*apipb.Api, error) {
+	return req, nil
+}
+
+func putAPI(t *testing.T, h http.Handler, body string) map[string]any {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("PUT /apis/{name}", h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/apis/billing?syntax=SYNTAX_PROTO3", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := doReq(t, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: %d", resp.StatusCode)
+	}
+	var got map[string]any
+	decodeJSON(t, resp, &got)
+	return got
+}
+
+type tenantCtxKey struct{}
+
+func tenantFromCtx(ctx context.Context) (string, error) {
+	tenant, _ := ctx.Value(tenantCtxKey{}).(string)
+	return tenant, nil
+}
+
+// Fields filled from the path and the request context never come from the
+// body, and the order the binders are listed in does not matter: here the
+// body binder is last, which used to wipe what the others had set.
+func TestBodyJSON_FieldsOfOtherBindersWinOverBody(t *testing.T) {
+	var c apiEchoClient
+	got := putAPI(t, composition.Proxy(c.Echo,
+		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+		bind.Ctx(tenantFromCtx, func(req *apipb.Api, v string) { req.Version = v }),
+		bind.BodyJSON[apipb.Api](),
+	), `{"name":"spoofed","version":"spoofed","edition":"2023"}`)
+
+	// No tenant in the context: the field stays empty rather than taking
+	// the client's value.
+	want := map[string]any{"name": "billing", "edition": "2023"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// An optional query binder that finds no value leaves its field empty —
+// the body still cannot supply it.
+func TestBodyJSON_QueryBoundFieldNotTakenFromBody(t *testing.T) {
+	var c apiEchoClient
+	got := putAPI(t, composition.Proxy(c.Echo,
+		bind.BodyJSON[apipb.Api](),
+		bind.QueryString("edition", func(req *apipb.Api, v string) { req.Edition = v }),
+		bind.QueryEnum("syntax", func(req *apipb.Api, v typepb.Syntax) { req.Syntax = v }),
+	), `{"edition":"spoofed","syntax":"SYNTAX_EDITIONS","version":"v1"}`)
+
+	want := map[string]any{"syntax": "SYNTAX_PROTO3", "version": "v1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// bind.ServerSet names the fields probing cannot see — here one filled by
+// a hand-written binder.
+func TestBodyJSON_ServerSetForHandWrittenBinder(t *testing.T) {
+	var c apiEchoClient
+	got := putAPI(t, composition.Proxy(c.Echo,
+		bind.BodyJSON[apipb.Api](bind.ServerSet("name")),
+		composition.BinderFunc[apipb.Api](func(r *http.Request, req *apipb.Api) error {
+			if r.PathValue("name") != "billing" {
+				req.Name = r.PathValue("name")
+			}
+			return nil
+		}),
+	), `{"name":"spoofed","version":"v1"}`)
+
+	want := map[string]any{"version": "v1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// A setter that builds a nested message claims nothing: it may fill only
+// part of it, and the rest still comes from the body.
+func TestBodyJSON_MessageFieldsAreNotClaimed(t *testing.T) {
+	var c apiEchoClient
+	got := putAPI(t, composition.Proxy(c.Echo,
+		bind.BodyJSON[apipb.Api](),
+		bind.PathString("name", func(req *apipb.Api, v string) {
+			if req.SourceContext == nil {
+				req.SourceContext = &sourcecontextpb.SourceContext{}
+			}
+			req.SourceContext.FileName = v
+		}),
+	), `{"name":"kept","sourceContext":{"fileName":"from-body"}}`)
+
+	want := map[string]any{"name": "kept", "sourceContext": map[string]any{"fileName": "billing"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// Group steps get the same treatment as proxy routes.
+func TestGroup_FieldsOfOtherBindersWinOverBody(t *testing.T) {
+	var c apiEchoClient
+	got := putAPI(t, composition.Parallel2(
+		composition.Call(c.Echo,
+			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+			bind.BodyJSON[apipb.Api](),
+		),
+		composition.Call(c.Echo, bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v })),
+	).Map(func(_ context.Context, a, _ *apipb.Api) *apipb.Api { return a }),
+		`{"name":"spoofed","version":"v1"}`)
+
+	want := map[string]any{"name": "billing", "version": "v1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestServerSet_UnknownFieldPanics(t *testing.T) {
+	defer func() {
+		want := `bind: ServerSet("nmae"): google.protobuf.Api has no such field`
+		if got := recover(); got != want {
+			t.Fatalf("panic: %v, want %q", got, want)
+		}
+	}()
+	bind.BodyJSON[apipb.Api](bind.ServerSet("nmae"))
 }
