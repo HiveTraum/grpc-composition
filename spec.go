@@ -48,6 +48,11 @@ type BodySpec struct {
 	// DTO is the type of the JSON-decoded DTO body
 	// (bind.BodyJSONInto / bind.BodyJSONMap).
 	DTO reflect.Type
+	// ServerSet lists the top-level fields of Proto (proto field names)
+	// that the server fills itself and the client cannot supply
+	// (bind.ServerSet). Generated documents leave them out of the body
+	// schema.
+	ServerSet []string
 }
 
 // ParamDocumenter is implemented by binders that consume a named HTTP

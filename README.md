@@ -239,6 +239,18 @@ app.Post("/orgs/{org_id}/members", orgClient.AddMember,
 
 If any binder returns an error, the gRPC call does not happen and the client receives HTTP 400 with the message.
 
+**Fields the server fills itself.** With `bind.BodyJSON` the body *is* the proto request, so it also names the fields you fill from the path or from the request context. Declare them with `bind.ServerSet` (proto field names; a typo panics at startup):
+
+```go
+app.Patch("/orgs/current/products/{id}", products.Rename,
+    bind.BodyJSON[pb.RenameProductRequest](bind.ServerSet("organization_id", "product_id")),
+    bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
+    bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),
+)
+```
+
+The listed fields are cleared after the body is decoded — whatever the client sent — and are left out of the body schema in the generated OpenAPI document and MCP tools.
+
 `Body*` binders read at most **10 MiB** by default. Tune or disable via `bind.SetDefaultMaxBodyBytes(n)` at program start (`n <= 0` disables). An oversized body fails binding with `http.MaxBytesError` and surfaces as **HTTP 413**, not 400 — the same mapping applies if an upstream `http.MaxBytesReader` trips first.
 
 ### Context values (identity from middleware)
@@ -454,6 +466,49 @@ Known limitations:
 - Only routes registered on the `App` are documented; `Aggregate` endpoints and handlers mounted on a foreign router are opaque.
 - A message schema lands in components once, using the marshal options of the first route that references it — routes disagreeing on `UseProtoNames` for the same message are not representable.
 - Field-level required/presence semantics are not emitted.
+
+---
+
+## MCP tools
+
+The same metadata that produces the OpenAPI document produces [Model Context Protocol](https://modelcontextprotocol.io) tools — one per documented operation — so an agent can call the API without a second, hand-maintained operation list:
+
+```go
+import (
+    sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+    "github.com/HiveTraum/grpc-composition/mcp"
+)
+
+server := sdk.NewServer(&sdk.Implementation{Name: "users", Version: "1.0.0"}, nil)
+mcp.AddTools(server, app, app)
+
+app.Handle("/mcp", sdk.NewStreamableHTTPHandler(
+    func(*http.Request) *sdk.Server { return server }, nil))
+```
+
+`AddTools(server, src, upstream, opts...)` only registers tools; the server and its transport (streamable HTTP, stdio) stay yours.
+
+- **Name and description** — `Doc.OperationID` is the tool name (without one: verb + pattern, `get_users_id`; a clash panics at registration), `Summary` / `Description` the tool description.
+- **Arguments** — path and query parameters are top-level arguments with the binder's schema; the JSON body is the single `body` argument, its schema taken from the proto descriptor or DTO type with referenced messages inlined under `$defs`. Fields declared with `bind.ServerSet` are absent. Header parameters are not exposed.
+- **Annotations** — `GET` is read-only, `DELETE` destructive, `GET` / `PUT` / `DELETE` idempotent.
+- **Execution** — a call is replayed as an in-process HTTP request against `upstream`, so it goes through the same binders, error mapping and serialization as a REST call. A response with status ≥ 400 becomes a tool error carrying the response body (the RFC 7807 problem by default).
+
+**Authentication stays in your middleware.** Pass the middleware-wrapped handler as `upstream` and say what identity the replayed request carries:
+
+```go
+mcp.AddTools(server, app, authMiddleware(app),
+    mcp.ForwardHeaders("Authorization", "X-Tenant-Id"),     // copy from the incoming MCP request (allowlist)
+    mcp.WithRequest(func(ctx context.Context, call *sdk.CallToolRequest, r *http.Request) error {
+        // anything else: derive headers from the call, reject it, ...
+        return nil
+    }),
+    mcp.Exclude("issue-token"),                             // operations an agent must not get
+)
+```
+
+The MCP SDK is imported by the `mcp` package only; applications that do not import it do not compile the SDK.
+
+Known limitations: `Aggregate` endpoints and handlers on foreign routers are not tools (same boundary as OpenAPI); responses are returned as text content, without an output schema; streaming progress is out of scope.
 
 ---
 
@@ -712,6 +767,8 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | Functional Requirement | Status |
 |---|---|
 | OpenAPI UI: `openapi.Handler(doc)` serves the document, `openapi.UI(openapi.UIConfig{...})` serves a Swagger UI page for it (CDN assets pinned with SRI, self-hosting via `AssetsURL`) | ✅ Done |
+| `bind.ServerSet` — fields of a `BodyJSON` request the server fills itself: cleared after decoding, absent from generated body schemas | ✅ Done |
+| MCP tools: `mcp.AddTools(server, app, upstream)` registers one tool per documented operation, replayed in-process through the same binders; `Exclude`, `ForwardHeaders`, `WithRequest` | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |
 | Multipart / file upload (`bind.Multipart`) | ⏳ Planned |
@@ -756,6 +813,7 @@ All decisions resolve at route construction time; the runtime hot path runs only
 /                // composition: App, Proxy, Route, groups (Parallel*/Sequence*), Aggregate, error mapping
 /bind            // binders: Path, Query, Header, Body*, Ctx + typed sugar
 /openapi         // OpenAPI 3.1 document generation from binder metadata + handlers serving it (JSON, Swagger UI)
+/mcp             // MCP tools from the same metadata; the only package importing the MCP SDK
 /examples/basic         // runnable end-to-end demo (real .proto + bufconn)
 /examples/multiservice  // two independent gRPC services behind one API: proxies, Parallel2 fan-out, Sequence2 with an optional step
 ```

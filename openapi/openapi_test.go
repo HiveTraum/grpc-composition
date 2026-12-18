@@ -254,3 +254,38 @@ func TestUI_CustomConfig(t *testing.T) {
 		t.Fatalf("spec URL was not escaped inside the script:\n%s", page)
 	}
 }
+
+func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
+	var c apiClient
+	doc := newDoc(t, func(app *composition.App) {
+		app.Put("/apis/{name}", c.Get,
+			bind.BodyJSON[apipb.Api](bind.ServerSet("name", "source_context")),
+			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+		)
+		app.Post("/apis", c.Get, bind.BodyJSON[apipb.Api]())
+	})
+
+	trimmed := doc.Paths["/apis/{name}"].Put.RequestBody.Content["application/json"].Schema
+	if trimmed.Ref != "" {
+		t.Fatalf("trimmed body must be inline, got ref %q", trimmed.Ref)
+	}
+	if _, ok := trimmed.Properties["name"]; ok {
+		t.Fatal("server-set field name is in the body schema")
+	}
+	if _, ok := trimmed.Properties["sourceContext"]; ok {
+		t.Fatal("server-set field source_context is in the body schema")
+	}
+	if _, ok := trimmed.Properties["version"]; !ok {
+		t.Fatalf("client field version is missing: %+v", trimmed.Properties)
+	}
+	if ref := trimmed.Properties["methods"].Items.Ref; ref != "#/components/schemas/google.protobuf.Method" {
+		t.Fatalf("nested messages stay shared components, got %q", ref)
+	}
+
+	// The same message as a full body elsewhere — and as the response —
+	// keeps every field.
+	full := doc.Components.Schemas["google.protobuf.Api"]
+	if _, ok := full.Properties["name"]; !ok {
+		t.Fatal("shared component lost the name field")
+	}
+}

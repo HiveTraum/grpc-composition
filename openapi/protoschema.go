@@ -1,6 +1,8 @@
 package openapi
 
 import (
+	"slices"
+
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -29,11 +31,16 @@ func (g *generator) messageRef(md protoreflect.MessageDescriptor, opts protojson
 	return &Schema{Ref: "#/components/schemas/" + name}
 }
 
-func (g *generator) messageSchema(md protoreflect.MessageDescriptor, opts protojson.MarshalOptions) *Schema {
+// messageSchema builds the object schema of md, leaving out the fields
+// named in omit (proto field names).
+func (g *generator) messageSchema(md protoreflect.MessageDescriptor, opts protojson.MarshalOptions, omit ...string) *Schema {
 	s := &Schema{Type: "object", Properties: make(map[string]*Schema)}
 	fields := md.Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
+		if slices.Contains(omit, string(fd.Name())) {
+			continue
+		}
 		name := fd.JSONName()
 		if opts.UseProtoNames {
 			name = fd.TextName()

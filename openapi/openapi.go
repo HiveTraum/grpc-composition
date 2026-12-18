@@ -216,6 +216,10 @@ func (g *generator) operation(op composition.OperationInfo) *Operation {
 // proto prototype, DTO type, or unknown (empty schema).
 func (g *generator) bodySchema(op composition.OperationInfo) *Schema {
 	switch {
+	case op.Body.Proto != nil && len(op.Body.ServerSet) > 0:
+		// Not a shared component: the same message may be a full body on
+		// one route and a trimmed one on another.
+		return g.messageSchema(op.Body.Proto.ProtoReflect().Descriptor(), op.Marshal, op.Body.ServerSet...)
 	case op.Body.Proto != nil:
 		return g.protoSchema(op.Body.Proto, op.Marshal)
 	case op.Body.DTO != nil:

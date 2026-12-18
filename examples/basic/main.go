@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strconv"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -28,6 +29,7 @@ import (
 	"github.com/HiveTraum/grpc-composition"
 	"github.com/HiveTraum/grpc-composition/bind"
 	"github.com/HiveTraum/grpc-composition/examples/basic/userpb"
+	"github.com/HiveTraum/grpc-composition/mcp"
 	"github.com/HiveTraum/grpc-composition/openapi"
 )
 
@@ -167,6 +169,13 @@ func newApp() (http.Handler, func()) {
 
 	// GET /docs — Swagger UI rendering the document above.
 	app.Handle("GET /docs", openapi.UI(openapi.UIConfig{Title: "basic example"}))
+
+	// /mcp — the same routes as Model Context Protocol tools for agents.
+	// Calls are replayed against the app, so they go through the binders
+	// and error mapping above.
+	server := sdk.NewServer(&sdk.Implementation{Name: "basic example", Version: "0.1.0"}, nil)
+	mcp.AddTools(server, app, app)
+	app.Handle("/mcp", sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
 
 	return app, cleanup
 }

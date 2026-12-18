@@ -29,6 +29,7 @@ import (
 	"strings"
 	"testing"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -322,4 +323,37 @@ func TestDocsUI(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(page), `url: "/openapi.json"`)
 	require.Contains(t, string(page), "swagger-ui-bundle.js")
+}
+
+// The routes are also served as MCP tools: an agent calls the same
+// operation and gets the same response as a REST client.
+func TestMCPTools(t *testing.T) {
+	handler, cleanup := newApp()
+	defer cleanup()
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	session, err := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "0.0.1"}, nil).
+		Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: srv.URL + "/mcp"}, nil)
+	require.NoError(t, err)
+	defer session.Close()
+
+	list, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	require.ElementsMatch(t, []string{"get-user", "get_users", "post_users", "get_users_dto_id"}, names)
+
+	res, err := session.CallTool(t.Context(), &sdk.CallToolParams{Name: "get-user", Arguments: map[string]any{"id": "1"}})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	var user userpb.User
+	require.NoError(t, protojson.Unmarshal([]byte(res.Content[0].(*sdk.TextContent).Text), &user))
+	require.Equal(t, "1", user.Id)
+
+	res, err = session.CallTool(t.Context(), &sdk.CallToolParams{Name: "get-user", Arguments: map[string]any{"id": "missing"}})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
 }

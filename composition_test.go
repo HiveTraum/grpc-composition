@@ -2333,3 +2333,47 @@ func TestApp_GroupPathBinderMismatch_Panics(t *testing.T) {
 	}()
 	app.Handle("GET /people/{pid}/profile", profileGroup(&mockClient{}, &orderClient{}))
 }
+
+type apiEchoClient struct{}
+
+func (apiEchoClient) Echo(_ context.Context, req *apipb.Api, _ ...grpc.CallOption) (*apipb.Api, error) {
+	return req, nil
+}
+
+// bind.ServerSet: fields the server fills never come from the body.
+func TestBodyJSON_ServerSetFieldsIgnoredFromBody(t *testing.T) {
+	var c apiEchoClient
+	mux := http.NewServeMux()
+	mux.Handle("PUT /apis/{name}", composition.Proxy(c.Echo,
+		bind.BodyJSON[apipb.Api](bind.ServerSet("name", "version")),
+		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+	))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/apis/billing",
+		strings.NewReader(`{"name":"spoofed","version":"spoofed","syntax":"SYNTAX_PROTO3"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := doReq(t, req)
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: %d", resp.StatusCode)
+	}
+	var got map[string]string
+	decodeJSON(t, resp, &got)
+	if len(got) != 2 || got["name"] != "billing" || got["syntax"] != "SYNTAX_PROTO3" {
+		t.Fatalf("server-set fields must not come from the body: %v", got)
+	}
+}
+
+func TestServerSet_UnknownFieldPanics(t *testing.T) {
+	defer func() {
+		want := `bind: ServerSet("nmae"): google.protobuf.Api has no such field`
+		if got := recover(); got != want {
+			t.Fatalf("panic: %v, want %q", got, want)
+		}
+	}()
+	bind.BodyJSON[apipb.Api](bind.ServerSet("nmae"))
+}
