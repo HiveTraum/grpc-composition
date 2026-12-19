@@ -173,6 +173,8 @@ type Route struct {
 	// concurrently.
 	stages [][]*step
 	steps  []*step // all calls, in declaration order
+	// checks[i] run after stage i, before the next one; see RejectIf.
+	checks [][]func(r *http.Request, results []any) error
 
 	finish func(ctx context.Context, results []any) any // nil → the last call's result
 	mapOut reflect.Type                                 // result type of Map, nil without one
@@ -196,6 +198,7 @@ func newRoute(first *step) *Route {
 // then adds s as a new stage, run after everything declared so far.
 func (rt *Route) then(s *step) {
 	rt.stages = append(rt.stages, []*step{s})
+	rt.checks = append(rt.checks, nil)
 	rt.added(s)
 }
 
@@ -211,6 +214,12 @@ func (rt *Route) added(s *step) {
 	if rt.onStep != nil {
 		rt.onStep(s.spec)
 	}
+}
+
+// rejectIf adds a check that runs once every call declared so far is done.
+func (rt *Route) rejectIf(check func(r *http.Request, results []any) error) {
+	last := len(rt.stages) - 1
+	rt.checks[last] = append(rt.checks[last], check)
 }
 
 func (rt *Route) setOptional(cs []codes.Code) {
@@ -342,7 +351,7 @@ func (rt *Route) run(ctx context.Context, r *http.Request) (any, error) {
 	}
 
 	done := 0
-	for _, stage := range rt.stages {
+	for i, stage := range rt.stages {
 		prev := results[:done:done]
 		if len(stage) == 1 {
 			if err := exec(ctx, done, prev); err != nil {
@@ -358,6 +367,11 @@ func (rt *Route) run(ctx context.Context, r *http.Request) (any, error) {
 			}
 		}
 		done += len(stage)
+		for _, check := range rt.checks[i] {
+			if err := check(r, results[:done:done]); err != nil {
+				return nil, &bindError{err: rejection(err)}
+			}
+		}
 	}
 
 	if rt.finish != nil {
@@ -484,6 +498,66 @@ func (c *Chain2[A, B]) And[Req, Resp any](method UnaryMethod[Req, Resp], binders
 func (c *Chain3[A, B, C]) And[Req, Resp any](method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Chain4[A, B, C, *Resp] {
 	c.and(newStep(method, nil, binders))
 	return &Chain4[A, B, C, *Resp]{c.Route}
+}
+
+// rejection keeps a [StatusError] as is and turns any other error of a
+// RejectIf check into a 400 with the error text as the detail.
+func rejection(err error) error {
+	var rejected *StatusError
+	if errors.As(err, &rejected) {
+		return err
+	}
+	return Reject(http.StatusBadRequest, err.Error())
+}
+
+// RejectIf adds a check between calls: check sees the HTTP request and
+// the result of the call made so far, and a non-nil error stops the chain
+// before the next call. Return [Reject] to choose the status and detail;
+// any other error answers 400 with its text.
+//
+//	app.Put("/environments/{name}/server").
+//	    Call(envs.ListEnvironments).
+//	    RejectIf(func(r *http.Request, list *pb.ListEnvironmentsResponse) error {
+//	        if !has(list, r.PathValue("name")) {
+//	            return composition.Reject(http.StatusNotFound, "no such environment")
+//	        }
+//	        return nil
+//	    }).
+//	    Then(servers.Assign, fromEnvironment, ...)
+//
+// The check runs after every call declared before it — including calls
+// joined with And — so place it right before the Then it guards. A call
+// that was Optional and skipped arrives as its zero value (a nil
+// pointer). The rejection is the route's own answer, like a binder's: it
+// does not go through the error mapper. RejectIf adds no call, so it does
+// not count towards the chain's length.
+func (c *Chain1[A]) RejectIf(check func(r *http.Request, a A) error) *Chain1[A] {
+	c.rejectIf(func(r *http.Request, rs []any) error { return check(r, rs[0].(A)) })
+	return c
+}
+
+// RejectIf adds a check over the results of both calls. See
+// [Chain1.RejectIf].
+func (c *Chain2[A, B]) RejectIf(check func(r *http.Request, a A, b B) error) *Chain2[A, B] {
+	c.rejectIf(func(r *http.Request, rs []any) error { return check(r, rs[0].(A), rs[1].(B)) })
+	return c
+}
+
+// RejectIf adds a check over the results of all three calls. See
+// [Chain1.RejectIf].
+func (c *Chain3[A, B, C]) RejectIf(check func(r *http.Request, a A, b B, c C) error) *Chain3[A, B, C] {
+	c.rejectIf(func(r *http.Request, rs []any) error { return check(r, rs[0].(A), rs[1].(B), rs[2].(C)) })
+	return c
+}
+
+// RejectIf adds a check over the results of all four calls: with no call
+// left to guard, it decides whether the response is served at all. See
+// [Chain1.RejectIf].
+func (c *Chain4[A, B, C, D]) RejectIf(check func(r *http.Request, a A, b B, c C, d D) error) *Chain4[A, B, C, D] {
+	c.rejectIf(func(r *http.Request, rs []any) error {
+		return check(r, rs[0].(A), rs[1].(B), rs[2].(C), rs[3].(D))
+	})
+	return c
 }
 
 // Optional makes a failure of the call just added non-fatal: instead of

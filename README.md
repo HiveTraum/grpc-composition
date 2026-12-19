@@ -365,6 +365,19 @@ app.Get("/orders/{id}/customer").
 - `.Call(method, binders...)` starts the chain: `Req`/`Resp` are inferred from the client method, binders fill the request from HTTP.
 - `.And(method, binders...)` adds an independent call that runs concurrently with the previous one. The first failure fails the chain and cancels the sibling calls' context.
 - `.Then(method, from, binders...)` adds a call that runs after everything declared so far; `from` fills its request from **all earlier results** (`func(a A, req *Req)`, then `func(a A, b B, req *Req)`, …). `And` right after a `Then` runs next to the call that `Then` started.
+- `.RejectIf(check)` between calls stops the chain before the next call: `check` gets the `*http.Request` and the results so far and returns an error — `composition.Reject(status, detail)` to choose the answer, any other error for a 400. It adds no call and does not go through the error mapper:
+
+  ```go
+  app.Put("/environments/{name}/server").
+      Call(envs.ListEnvironments).
+      RejectIf(func(r *http.Request, list *pb.ListEnvironmentsResponse) error {
+          if !has(list, r.PathValue("name")) {
+              return composition.Reject(http.StatusNotFound, "no such environment")
+          }
+          return nil
+      }).
+      Then(servers.Assign, fromEnvironment, bind.BodyJSON[pb.AssignRequest]())
+  ```
 - `.Optional()` right after a call makes its failure non-fatal: the call yields `nil` and the chain carries on. `.Optional(codes.NotFound)` tolerates only the listed status codes. Binding errors are never tolerated.
 - `.Map(fn)` assembles the response from the typed results of all calls; the response type is inferred from `fn` (`proto.Message` → protojson, anything else → encoding/json). **Without `Map` the response is the result of the last call.**
 - `OnSuccess` / `WithErrorMapper` / `WithMarshalOptions` / `Doc` configure the route and close the chain, so they go after the last `Then` / `And` / `Map`.
@@ -844,6 +857,7 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | `mcp.Argument(name, schema, apply)` — an extra optional tool argument advertised in every input schema and applied to the replayed request | ✅ Done |
 | 204 / 304 success statuses are written without a body; OpenAPI declares no content for them | ✅ Done |
 | Builder registration: `app.Get(pattern).Call(method, binders...)` with `.Then` / `.And` / `.Optional` / `.Map` links; one `Route` type for proxies and compositions; `Then` sees all earlier results; `And` and `Then` mix as stages; without `Map` the last call's response is served. **Breaking:** replaces `app.Get(pattern, method, binders...)`, `Proxy`, `Parallel2..4`, `Sequence2..4`, `Then(...)` steps and `GroupRoute`; `Map` callbacks always take `ctx` first | ✅ Done |
+| `.RejectIf(check)` chain link: a check over the request and the results so far that stops the chain before the next call with a `Reject` status (400 for any other error) | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |
 | Multipart / file upload (`bind.Multipart`) | ⏳ Planned |
