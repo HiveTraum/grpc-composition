@@ -85,7 +85,7 @@ func TestProxy_PathBinding(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.Path("id", func(req *GetUserRequest, v string) error { req.Id = v; return nil }),
 	))
 
@@ -115,7 +115,7 @@ func TestProxy_QueryBinding(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users", composition.Proxy(client.ListUsers,
+	mux.Handle("GET /users", composition.Call(client.ListUsers,
 		bind.Query("limit", func(req *ListUsersRequest, v string) error {
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -170,7 +170,7 @@ func TestProxy_GRPCErrorMapping(t *testing.T) {
 			client := &mockClient{getUserErr: status.Error(tc.code, tc.msg)}
 
 			mux := http.NewServeMux()
-			mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+			mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 				bind.Path("id", func(req *GetUserRequest, v string) error { req.Id = v; return nil }),
 			))
 
@@ -213,7 +213,7 @@ func TestProxy_ProtoJSONOutput(t *testing.T) {
 	client := &wrapperClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /echo/{v}", composition.Proxy(client.Echo,
+	mux.Handle("GET /echo/{v}", composition.Call(client.Echo,
 		bind.Path("v", func(req *wrapperspb.StringValue, v string) error { req.Value = v; return nil }),
 	))
 
@@ -245,7 +245,7 @@ type EchoDTO struct {
 func TestBodyJSONInto(t *testing.T) {
 	client := &wrapperClient{}
 	mux := http.NewServeMux()
-	mux.Handle("POST /echo", composition.Proxy(client.Echo,
+	mux.Handle("POST /echo", composition.Call(client.Echo,
 		bind.BodyJSONInto(func(dto EchoDTO, req *wrapperspb.StringValue) error {
 			if dto.Text == "" {
 				return fmt.Errorf("text required")
@@ -284,7 +284,7 @@ func TestBodyJSONInto(t *testing.T) {
 func TestBodyJSONMap(t *testing.T) {
 	client := &wrapperClient{}
 	mux := http.NewServeMux()
-	mux.Handle("POST /echo", composition.Proxy(client.Echo,
+	mux.Handle("POST /echo", composition.Call(client.Echo,
 		bind.BodyJSONMap(func(dto EchoDTO, req *wrapperspb.StringValue) {
 			req.Value = strings.ToUpper(dto.Text)
 		}),
@@ -304,7 +304,7 @@ func TestBodyJSONMap(t *testing.T) {
 func TestBody_CustomParse(t *testing.T) {
 	client := &wrapperClient{}
 	mux := http.NewServeMux()
-	mux.Handle("POST /raw", composition.Proxy(client.Echo,
+	mux.Handle("POST /raw", composition.Call(client.Echo,
 		// Treat raw body as the string value directly — demonstrates
 		// the generic escape hatch for non-JSON formats.
 		bind.Body(func(data []byte, req *wrapperspb.StringValue) error {
@@ -330,7 +330,7 @@ func TestBodyJSON(t *testing.T) {
 	client := &wrapperClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /echo", composition.Proxy(client.Echo,
+	mux.Handle("POST /echo", composition.Call(client.Echo,
 		bind.BodyJSON[wrapperspb.StringValue](),
 	))
 
@@ -367,9 +367,9 @@ func TestProxy_Map(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.Path("id", func(req *GetUserRequest, v string) error { req.Id = v; return nil }),
-	).Map(func(resp *GetUserResponse) any {
+	).Map(func(_ context.Context, resp *GetUserResponse) any {
 		return UserDTO{ID: resp.Id, DisplayName: "Mr. " + resp.Name}
 	}))
 
@@ -397,7 +397,7 @@ func TestProxy_OnSuccess(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.Path("id", func(req *GetUserRequest, v string) error { req.Id = v; return nil }),
 	).OnSuccess(http.StatusCreated))
 
@@ -420,7 +420,7 @@ func TestProxy_OnSuccess(t *testing.T) {
 func TestPathString(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -442,7 +442,7 @@ func TestQueryString(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /search", composition.Proxy(echo,
+	mux.Handle("GET /search", composition.Call(echo,
 		bind.QueryString("q", func(req *NameReq, v string) { req.Name = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -470,7 +470,7 @@ func TestQueryString(t *testing.T) {
 func TestQueryInt32(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /search", composition.Proxy(client.Search,
+	mux.Handle("GET /search", composition.Call(client.Search,
 		bind.QueryInt32("page", func(req *SearchRequest, v int32) { req.Page = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -510,7 +510,7 @@ func TestQueryInt32(t *testing.T) {
 func TestPathInt64_Bool(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /search/{big}/{pub}", composition.Proxy(client.Search,
+	mux.Handle("GET /search/{big}/{pub}", composition.Call(client.Search,
 		bind.PathInt64("big", func(req *SearchRequest, v int64) { req.Big = v }),
 		bind.PathBool("pub", func(req *SearchRequest, v bool) { req.Published = v }),
 	))
@@ -556,7 +556,7 @@ func (c *labelClient) Echo(_ context.Context, req *LabelReq, _ ...grpc.CallOptio
 func TestPathEnum(t *testing.T) {
 	client := &labelClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /labels/{l}", composition.Proxy(client.Echo,
+	mux.Handle("GET /labels/{l}", composition.Call(client.Echo,
 		bind.PathEnum("l", func(req *LabelReq, v descriptorpb.FieldDescriptorProto_Label) { req.L = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -606,7 +606,7 @@ func TestPathEnum(t *testing.T) {
 func TestQueryEnum(t *testing.T) {
 	client := &labelClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /labels", composition.Proxy(client.Echo,
+	mux.Handle("GET /labels", composition.Call(client.Echo,
 		bind.QueryEnum("l", func(req *LabelReq, v descriptorpb.FieldDescriptorProto_Label) { req.L = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -647,7 +647,7 @@ func TestPathAs_CustomParser(t *testing.T) {
 		return int32(n), err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /hex/{v}", composition.Proxy(client.Search,
+	mux.Handle("GET /hex/{v}", composition.Call(client.Search,
 		bind.PathAs("v", parseHex, func(req *SearchRequest, v int32) { req.Page = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -669,7 +669,7 @@ func TestProxy_BinderError(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users", composition.Proxy(client.ListUsers,
+	mux.Handle("GET /users", composition.Call(client.ListUsers,
 		bind.Query("limit", func(req *ListUsersRequest, v string) error {
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -716,7 +716,7 @@ func TestSetDefaultPathExtractor(t *testing.T) {
 	client := &mockClient{}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.Path("id", func(req *GetUserRequest, v string) error { req.Id = v; return nil }),
 	))
 
@@ -759,7 +759,7 @@ func TestRFC7807_BadRequest(t *testing.T) {
 	client := &mockClient{getUserErr: st.Err()}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -803,7 +803,7 @@ func TestRFC7807_ErrorInfo(t *testing.T) {
 	client := &mockClient{getUserErr: st.Err()}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -840,7 +840,7 @@ func TestRFC7807_5xx_RedactsDetails(t *testing.T) {
 	client := &mockClient{getUserErr: st.Err()}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -874,7 +874,7 @@ func TestWithErrorMapper_PerRoute(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	).WithErrorMapper(legacy))
 	srv := httptest.NewServer(mux)
@@ -904,7 +904,7 @@ func TestSetDefaultErrorMapper(t *testing.T) {
 
 	client := &mockClient{getUserErr: status.Error(codes.NotFound, "x")}
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -942,7 +942,7 @@ func TestApp_MetadataForward(t *testing.T) {
 
 	client := &captureClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /echo/{v}", composition.Proxy(client.Echo,
+	mux.Handle("GET /echo/{v}", composition.Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
 	))
 	srv := httptest.NewServer(app.Handler(mux))
@@ -976,7 +976,7 @@ func TestApp_NoForwarding_PassThrough(t *testing.T) {
 
 	client := &captureClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /echo/{v}", composition.Proxy(client.Echo,
+	mux.Handle("GET /echo/{v}", composition.Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
 	))
 	srv := httptest.NewServer(app.Handler(mux))
@@ -997,7 +997,7 @@ func TestApp_MetadataForward_MultipleValues(t *testing.T) {
 
 	client := &captureClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /echo/{v}", composition.Proxy(client.Echo,
+	mux.Handle("GET /echo/{v}", composition.Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
 	))
 	srv := httptest.NewServer(app.Handler(mux))
@@ -1037,7 +1037,7 @@ func (c *headerClient) Echo(_ context.Context, req *HeaderReq, _ ...grpc.CallOpt
 func TestHeaderString(t *testing.T) {
 	client := &headerClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /h", composition.Proxy(client.Echo,
+	mux.Handle("GET /h", composition.Call(client.Echo,
 		bind.HeaderString("X-Tenant-ID", func(req *HeaderReq, v string) { req.TenantID = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -1057,7 +1057,7 @@ func TestHeaderString(t *testing.T) {
 func TestHeader_RequiredMissing(t *testing.T) {
 	client := &headerClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /h", composition.Proxy(client.Echo,
+	mux.Handle("GET /h", composition.Call(client.Echo,
 		bind.Header("X-Tenant-ID", func(req *HeaderReq, v string) error {
 			if v == "" {
 				return fmt.Errorf("X-Tenant-ID is required")
@@ -1083,7 +1083,7 @@ func TestHeader_RequiredMissing(t *testing.T) {
 func TestHeaderInt32(t *testing.T) {
 	client := &headerClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /h", composition.Proxy(client.Echo,
+	mux.Handle("GET /h", composition.Call(client.Echo,
 		bind.HeaderInt32("X-Rate-Limit", func(req *HeaderReq, v int32) { req.Limit = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -1122,10 +1122,10 @@ func TestHeaderInt32(t *testing.T) {
 func TestPathFloat64_QueryFloat64(t *testing.T) {
 	client := &headerClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /scale/{ratio}", composition.Proxy(client.Echo,
+	mux.Handle("GET /scale/{ratio}", composition.Call(client.Echo,
 		bind.PathFloat64("ratio", func(req *HeaderReq, v float64) { req.Ratio = v }),
 	))
-	mux.Handle("GET /q", composition.Proxy(client.Echo,
+	mux.Handle("GET /q", composition.Call(client.Echo,
 		bind.QueryFloat64("ratio", func(req *HeaderReq, v float64) { req.Ratio = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -1316,7 +1316,7 @@ func TestHeaderEnum(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /e", composition.Proxy(echo,
+	mux.Handle("GET /e", composition.Call(echo,
 		bind.HeaderEnum("X-Label", func(req *RoleReq, v descriptorpb.FieldDescriptorProto_Label) { req.R = v }),
 	))
 	srv := httptest.NewServer(mux)
@@ -1369,17 +1369,17 @@ func TestApp_VerbMethods(t *testing.T) {
 	client := &mockClient{}
 
 	app := composition.New()
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	)
-	app.Post("/users", client.ListUsers,
+	app.Post("/users").Call(client.ListUsers,
 		bind.BodyJSONMap(func(dto struct {
 			Limit int32 `json:"limit"`
 		}, req *ListUsersRequest) {
 			req.Limit = dto.Limit
 		}),
 	).OnSuccess(http.StatusCreated)
-	app.Delete("/users/{id}", client.GetUser,
+	app.Delete("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	)
 
@@ -1462,7 +1462,7 @@ func TestApp_ServeHTTP_ForwardsMetadata(t *testing.T) {
 	client := &captureClient{}
 
 	app := composition.New(composition.WithMetadataForward("Authorization"))
-	app.Get("/echo/{v}", client.Echo,
+	app.Get("/echo/{v}").Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
 	)
 
@@ -1493,9 +1493,9 @@ func TestProxy_Map_TypedDTO(t *testing.T) {
 
 	app := composition.New()
 	// The transformer returns UserDTO, not any: Out is inferred from it.
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
-	).Map(func(resp *GetUserResponse) UserDTO {
+	).Map(func(_ context.Context, resp *GetUserResponse) UserDTO {
 		return UserDTO{ID: resp.Id, DisplayName: "Mr. " + resp.Name}
 	})
 
@@ -1527,7 +1527,7 @@ func TestWithErrorMapper_TypedBody(t *testing.T) {
 
 	app := composition.New()
 	// Body is inferred as LegacyError — the mapper needs no any.
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	).WithErrorMapper(func(err error) (int, LegacyError) {
 		return http.StatusTeapot, LegacyError{LegacyCode: "TEAPOT", Msg: err.Error()}
@@ -1564,7 +1564,7 @@ func TestWithErrorMapper_AcceptsErrorMapperValue(t *testing.T) {
 	client := &mockClient{getUserErr: status.Error(codes.NotFound, "no user")}
 
 	app := composition.New()
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	).WithErrorMapper(mapper)
 	app.Handle("GET /feed", composition.Aggregate(
@@ -1658,7 +1658,7 @@ func TestSetDefaultMarshalOptions_EmitUnpopulated(t *testing.T) {
 
 	client := &apiClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /api", composition.Proxy(client.Get))
+	mux.Handle("GET /api", composition.Call(client.Get))
 
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -1678,8 +1678,8 @@ func TestSetDefaultMarshalOptions_EmitUnpopulated(t *testing.T) {
 func TestWithMarshalOptions_PerRoute(t *testing.T) {
 	client := &apiClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /default", composition.Proxy(client.Get))
-	mux.Handle("GET /emit", composition.Proxy(client.Get).
+	mux.Handle("GET /default", composition.Call(client.Get))
+	mux.Handle("GET /emit", composition.Call(client.Get).
 		WithMarshalOptions(protojson.MarshalOptions{EmitUnpopulated: true}))
 
 	srv := httptest.NewServer(mux)
@@ -1699,7 +1699,7 @@ func reasonServer(t *testing.T, callErr error, table map[string]composition.Reas
 	t.Helper()
 	client := &mockClient{getUserErr: callErr}
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	).WithErrorMapper(composition.MapReasons(table, nil)))
 	srv := httptest.NewServer(mux)
@@ -1828,7 +1828,7 @@ type identityKey struct{}
 func TestBindCtx(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /me", composition.Proxy(client.GetUser,
+	mux.Handle("GET /me", composition.Call(client.GetUser,
 		bind.Ctx(
 			func(ctx context.Context) (string, error) {
 				v, ok := ctx.Value(identityKey{}).(string)
@@ -1878,7 +1878,7 @@ func TestBindCtx(t *testing.T) {
 func TestBindCtx_GetError(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /me", composition.Proxy(client.GetUser,
+	mux.Handle("GET /me", composition.Call(client.GetUser,
 		bind.Ctx(
 			func(_ context.Context) (string, error) { return "", fmt.Errorf("no identity") },
 			func(req *GetUserRequest, v string) { req.Id = v },
@@ -1914,7 +1914,7 @@ func TestBodyLimit(t *testing.T) {
 
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("POST /echo", composition.Proxy(client.GetUser,
+	mux.Handle("POST /echo", composition.Call(client.GetUser,
 		bind.Body(func(data []byte, req *GetUserRequest) error {
 			req.Id = string(data)
 			return nil
@@ -1956,7 +1956,7 @@ func TestBodyLimit_Disabled(t *testing.T) {
 
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("POST /echo", composition.Proxy(client.GetUser,
+	mux.Handle("POST /echo", composition.Call(client.GetUser,
 		bind.Body(func(data []byte, req *GetUserRequest) error {
 			req.Id = string(data)
 			return nil
@@ -1981,7 +1981,7 @@ func TestBodyLimit_Disabled(t *testing.T) {
 func TestBinderFunc_CustomBinder(t *testing.T) {
 	client := &mockClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /custom", composition.Proxy(client.GetUser,
+	mux.Handle("GET /custom", composition.Call(client.GetUser,
 		composition.BinderFunc[GetUserRequest](func(_ *http.Request, req *GetUserRequest) error {
 			req.Id = "custom"
 			return nil
@@ -2015,7 +2015,7 @@ func TestApp_PathBinderMismatch_PanicsAtRegistration(t *testing.T) {
 			t.Fatal("expected panic: path binder name absent from the pattern")
 		}
 	}()
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("nope", func(req *GetUserRequest, v string) { req.Id = v }),
 	)
 }
@@ -2023,7 +2023,7 @@ func TestApp_PathBinderMismatch_PanicsAtRegistration(t *testing.T) {
 func TestApp_Operations(t *testing.T) {
 	client := &mockClient{}
 	app := composition.New()
-	app.Get("/users/{id}", client.GetUser,
+	app.Get("/users/{id}").Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 	).Doc(composition.Doc{OperationID: "get-user"})
 	app.Handle("GET /opaque", http.NotFoundHandler()) // not a proxy — excluded
@@ -2041,7 +2041,7 @@ func TestApp_Operations(t *testing.T) {
 	}
 }
 
-// ===== Typed groups (Parallel / Sequence) =====
+// ===== Call chains (And / Then) =====
 
 type Order struct {
 	Id     string
@@ -2061,7 +2061,7 @@ type ListOrdersResponse struct {
 	Orders []*Order
 }
 
-// orderClient is a second backend for the group tests; calls counts every
+// orderClient is a second backend for the chain tests; calls counts every
 // gRPC invocation so tests can assert no call was made.
 type orderClient struct {
 	err   error
@@ -2093,21 +2093,18 @@ type ProfileDTO struct {
 	Orders int    `json:"orders"`
 }
 
-func profileGroup(users *mockClient, orders *orderClient) *composition.GroupRoute {
-	return composition.Parallel2(
-		composition.Call(users.GetUser,
-			bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
-		),
-		composition.Call(orders.ListOrders,
-			bind.PathString("id", func(req *ListOrdersRequest, v string) { req.UserId = v }),
-			bind.QueryInt32("limit", func(req *ListOrdersRequest, v int32) { req.Limit = v }),
-		),
+func profileGroup(users *mockClient, orders *orderClient) *composition.Route {
+	return composition.Call(users.GetUser,
+		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
+	).And(orders.ListOrders,
+		bind.PathString("id", func(req *ListOrdersRequest, v string) { req.UserId = v }),
+		bind.QueryInt32("limit", func(req *ListOrdersRequest, v int32) { req.Limit = v }),
 	).Map(func(_ context.Context, u *GetUserResponse, l *ListOrdersResponse) ProfileDTO {
 		return ProfileDTO{Name: u.Name, Orders: len(l.Orders)}
 	})
 }
 
-func TestParallel2_Map(t *testing.T) {
+func TestAnd_Map(t *testing.T) {
 	app := composition.New()
 	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, &orderClient{}))
 	srv := httptest.NewServer(app)
@@ -2124,7 +2121,7 @@ func TestParallel2_Map(t *testing.T) {
 	}
 }
 
-func TestParallel2_FailureMapped(t *testing.T) {
+func TestAnd_FailureMapped(t *testing.T) {
 	orders := &orderClient{err: status.Error(codes.Unavailable, "orders down")}
 	app := composition.New()
 	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders))
@@ -2140,7 +2137,7 @@ func TestParallel2_FailureMapped(t *testing.T) {
 	}
 }
 
-func TestParallel2_BindErrorBeforeAnyCall(t *testing.T) {
+func TestAnd_BindErrorBeforeAnyCall(t *testing.T) {
 	orders := &orderClient{}
 	app := composition.New()
 	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders))
@@ -2161,17 +2158,17 @@ func TestParallel2_BindErrorBeforeAnyCall(t *testing.T) {
 	}
 }
 
-func TestParallel3_ProtoResult(t *testing.T) {
+func TestAnd3_ProtoResult(t *testing.T) {
 	users := &mockClient{}
 	orders := &orderClient{}
 	mux := http.NewServeMux()
-	mux.Handle("GET /x/{id}", composition.Parallel3(
-		composition.Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
-		composition.Call(orders.GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })),
-		composition.Call(users.ListUsers),
-	).Map(func(_ context.Context, u *GetUserResponse, o *Order, _ *ListUsersResponse) *wrapperspb.StringValue {
-		return wrapperspb.String(u.Name + "/" + o.UserId)
-	}))
+	mux.Handle("GET /x/{id}", composition.
+		Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })).
+		And(orders.GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })).
+		And(users.ListUsers).
+		Map(func(_ context.Context, u *GetUserResponse, o *Order, _ *ListUsersResponse) *wrapperspb.StringValue {
+			return wrapperspb.String(u.Name + "/" + o.UserId)
+		}))
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
@@ -2187,15 +2184,12 @@ type OrderDetailsDTO struct {
 	Customer *string `json:"customer"`
 }
 
-func detailsGroup(users *mockClient, orders *orderClient) *composition.GroupRoute {
-	return composition.Sequence2(
-		composition.Call(orders.GetOrder,
-			bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v }),
-		),
-		composition.Then(users.GetUser, func(o *Order, req *GetUserRequest) {
-			req.Id = o.UserId
-		}).Optional(codes.NotFound),
-	).Map(func(_ context.Context, o *Order, u *GetUserResponse) OrderDetailsDTO {
+func detailsGroup(users *mockClient, orders *orderClient) *composition.Route {
+	return composition.Call(orders.GetOrder,
+		bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v }),
+	).Then(users.GetUser, func(o *Order, req *GetUserRequest) {
+		req.Id = o.UserId
+	}).Optional(codes.NotFound).Map(func(_ context.Context, o *Order, u *GetUserResponse) OrderDetailsDTO {
 		dto := OrderDetailsDTO{Order: o.Id}
 		if u != nil {
 			dto.Customer = &u.Name
@@ -2204,7 +2198,7 @@ func detailsGroup(users *mockClient, orders *orderClient) *composition.GroupRout
 	}).OnSuccess(http.StatusAccepted)
 }
 
-func TestSequence2_PassesPreviousResult(t *testing.T) {
+func TestThen_PassesPreviousResult(t *testing.T) {
 	app := composition.New()
 	app.Handle("GET /orders/{id}/details", detailsGroup(&mockClient{}, &orderClient{}))
 	srv := httptest.NewServer(app)
@@ -2221,7 +2215,7 @@ func TestSequence2_PassesPreviousResult(t *testing.T) {
 	}
 }
 
-func TestSequence2_OptionalStepTolerated(t *testing.T) {
+func TestThen_OptionalStepTolerated(t *testing.T) {
 	users := &mockClient{getUserErr: status.Error(codes.NotFound, "gone")}
 	app := composition.New()
 	app.Handle("GET /orders/{id}/details", detailsGroup(users, &orderClient{}))
@@ -2239,7 +2233,7 @@ func TestSequence2_OptionalStepTolerated(t *testing.T) {
 	}
 }
 
-func TestSequence2_OptionalOnlyListedCodes(t *testing.T) {
+func TestThen_OptionalOnlyListedCodes(t *testing.T) {
 	users := &mockClient{getUserErr: status.Error(codes.Unavailable, "down")}
 	app := composition.New()
 	app.Handle("GET /orders/{id}/details", detailsGroup(users, &orderClient{}))
@@ -2252,7 +2246,7 @@ func TestSequence2_OptionalOnlyListedCodes(t *testing.T) {
 	}
 }
 
-func TestSequence2_FirstFailureStops(t *testing.T) {
+func TestThen_FirstFailureStops(t *testing.T) {
 	orders := &orderClient{err: status.Error(codes.NotFound, "no order")}
 	users := &mockClient{getUserErr: status.Error(codes.Internal, "must not be called")}
 	app := composition.New()
@@ -2266,19 +2260,19 @@ func TestSequence2_FirstFailureStops(t *testing.T) {
 	}
 }
 
-func TestStep_OptionalAnyError(t *testing.T) {
+func TestAnd_OptionalAnyError(t *testing.T) {
 	users := &mockClient{}
 	orders := &orderClient{err: status.Error(codes.Internal, "boom")}
 	mux := http.NewServeMux()
-	mux.Handle("GET /u/{id}", composition.Parallel2(
-		composition.Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
-		composition.Call(orders.ListOrders).Optional(),
-	).Map(func(_ context.Context, u *GetUserResponse, l *ListOrdersResponse) ProfileDTO {
-		if l != nil {
-			t.Errorf("optional step should yield nil, got %+v", l)
-		}
-		return ProfileDTO{Name: u.Name}
-	}))
+	mux.Handle("GET /u/{id}", composition.
+		Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })).
+		And(orders.ListOrders).Optional().
+		Map(func(_ context.Context, u *GetUserResponse, l *ListOrdersResponse) ProfileDTO {
+			if l != nil {
+				t.Errorf("optional step should yield nil, got %+v", l)
+			}
+			return ProfileDTO{Name: u.Name}
+		}))
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
@@ -2288,7 +2282,7 @@ func TestStep_OptionalAnyError(t *testing.T) {
 	}
 }
 
-func TestGroupRoute_WithErrorMapper(t *testing.T) {
+func TestChain_WithErrorMapper(t *testing.T) {
 	orders := &orderClient{err: status.Error(codes.NotFound, "x")}
 	mux := http.NewServeMux()
 	mux.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, orders).
@@ -2304,7 +2298,7 @@ func TestGroupRoute_WithErrorMapper(t *testing.T) {
 	}
 }
 
-func TestApp_GroupOperations(t *testing.T) {
+func TestApp_ChainOperations(t *testing.T) {
 	app := composition.New()
 	app.Handle("GET /users/{id}/profile", profileGroup(&mockClient{}, &orderClient{}).
 		Doc(composition.Doc{OperationID: "get-profile"}))
@@ -2326,7 +2320,7 @@ func TestApp_GroupOperations(t *testing.T) {
 	}
 }
 
-func TestApp_GroupPathBinderMismatch_Panics(t *testing.T) {
+func TestApp_ChainPathBinderMismatch_Panics(t *testing.T) {
 	app := composition.New()
 	defer func() {
 		if recover() == nil {
@@ -2374,7 +2368,7 @@ func tenantFromCtx(ctx context.Context) (string, error) {
 // body binder is last, which used to wipe what the others had set.
 func TestBodyJSON_FieldsOfOtherBindersWinOverBody(t *testing.T) {
 	var c apiEchoClient
-	got := putAPI(t, composition.Proxy(c.Echo,
+	got := putAPI(t, composition.Call(c.Echo,
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		bind.Ctx(tenantFromCtx, func(req *apipb.Api, v string) { req.Version = v }),
 		bind.BodyJSON[apipb.Api](),
@@ -2392,7 +2386,7 @@ func TestBodyJSON_FieldsOfOtherBindersWinOverBody(t *testing.T) {
 // the body still cannot supply it.
 func TestBodyJSON_QueryBoundFieldNotTakenFromBody(t *testing.T) {
 	var c apiEchoClient
-	got := putAPI(t, composition.Proxy(c.Echo,
+	got := putAPI(t, composition.Call(c.Echo,
 		bind.BodyJSON[apipb.Api](),
 		bind.QueryString("edition", func(req *apipb.Api, v string) { req.Edition = v }),
 		bind.QueryEnum("syntax", func(req *apipb.Api, v typepb.Syntax) { req.Syntax = v }),
@@ -2408,7 +2402,7 @@ func TestBodyJSON_QueryBoundFieldNotTakenFromBody(t *testing.T) {
 // a hand-written binder.
 func TestBodyJSON_ServerSetForHandWrittenBinder(t *testing.T) {
 	var c apiEchoClient
-	got := putAPI(t, composition.Proxy(c.Echo,
+	got := putAPI(t, composition.Call(c.Echo,
 		bind.BodyJSON[apipb.Api](bind.ServerSet("name")),
 		composition.BinderFunc[apipb.Api](func(r *http.Request, req *apipb.Api) error {
 			if r.PathValue("name") != "billing" {
@@ -2428,7 +2422,7 @@ func TestBodyJSON_ServerSetForHandWrittenBinder(t *testing.T) {
 // part of it, and the rest still comes from the body.
 func TestBodyJSON_MessageFieldsAreNotClaimed(t *testing.T) {
 	var c apiEchoClient
-	got := putAPI(t, composition.Proxy(c.Echo,
+	got := putAPI(t, composition.Call(c.Echo,
 		bind.BodyJSON[apipb.Api](),
 		bind.PathString("name", func(req *apipb.Api, v string) {
 			if req.SourceContext == nil {
@@ -2444,16 +2438,13 @@ func TestBodyJSON_MessageFieldsAreNotClaimed(t *testing.T) {
 	}
 }
 
-// Group steps get the same treatment as proxy routes.
-func TestGroup_FieldsOfOtherBindersWinOverBody(t *testing.T) {
+// Every call of a chain gets the same treatment as a single one.
+func TestChain_FieldsOfOtherBindersWinOverBody(t *testing.T) {
 	var c apiEchoClient
-	got := putAPI(t, composition.Parallel2(
-		composition.Call(c.Echo,
-			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
-			bind.BodyJSON[apipb.Api](),
-		),
-		composition.Call(c.Echo, bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v })),
-	).Map(func(_ context.Context, a, _ *apipb.Api) *apipb.Api { return a }),
+	got := putAPI(t, composition.Call(c.Echo,
+		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
+		bind.BodyJSON[apipb.Api](),
+	).And(c.Echo, bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v })).Map(func(_ context.Context, a, _ *apipb.Api) *apipb.Api { return a }),
 		`{"name":"spoofed","version":"v1"}`)
 
 	want := map[string]any{"name": "billing", "version": "v1"}
@@ -2484,12 +2475,12 @@ func TestBind_RejectStatus(t *testing.T) {
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v }),
 		admins,
 	))
 	// A rejection wrapped by another binder keeps its status.
-	mux.Handle("GET /me", composition.Proxy(client.GetUser,
+	mux.Handle("GET /me", composition.Call(client.GetUser,
 		bind.Ctx(
 			func(context.Context) (string, error) {
 				return "", composition.Reject(http.StatusUnauthorized, "sign in first")
@@ -2523,14 +2514,11 @@ func TestBind_RejectStatus(t *testing.T) {
 	}
 }
 
-func TestGroup_RejectStatus(t *testing.T) {
+func TestChain_RejectStatus(t *testing.T) {
 	client := &mockClient{}
-	route := composition.Parallel2(
-		composition.Call(client.GetUser, composition.BinderFunc[GetUserRequest](func(*http.Request, *GetUserRequest) error {
-			return composition.Reject(http.StatusForbidden, "admins only")
-		})),
-		composition.Call(client.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })),
-	).Map(func(_ context.Context, a, _ *GetUserResponse) *GetUserResponse { return a })
+	route := composition.Call(client.GetUser, composition.BinderFunc[GetUserRequest](func(*http.Request, *GetUserRequest) error {
+		return composition.Reject(http.StatusForbidden, "admins only")
+	})).And(client.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })).Map(func(_ context.Context, a, _ *GetUserResponse) *GetUserResponse { return a })
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /users/{id}", route)
@@ -2553,12 +2541,14 @@ func TestGroup_RejectStatus(t *testing.T) {
 func TestProxy_NoContentHasNoBody(t *testing.T) {
 	client := &wrapperClient{}
 	mux := http.NewServeMux()
-	mux.Handle("DELETE /echo/{v}", composition.Proxy(client.Echo,
+	mux.Handle("DELETE /echo/{v}", composition.Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
 	).OnSuccess(http.StatusNoContent))
-	mux.Handle("DELETE /dto/{v}", composition.Proxy(client.Echo,
+	mux.Handle("DELETE /dto/{v}", composition.Call(client.Echo,
 		bind.PathString("v", func(req *wrapperspb.StringValue, v string) { req.Value = v }),
-	).Map(func(v *wrapperspb.StringValue) map[string]string { return map[string]string{"v": v.Value} }).
+	).Map(func(_ context.Context, v *wrapperspb.StringValue) map[string]string {
+		return map[string]string{"v": v.Value}
+	}).
 		OnSuccess(http.StatusNoContent))
 
 	for _, path := range []string{"/echo/x", "/dto/x"} {
@@ -2573,5 +2563,117 @@ func TestProxy_NoContentHasNoBody(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != "" {
 			t.Fatalf("%s content type must be unset, got %q", path, ct)
 		}
+	}
+}
+
+// ===== Chains on an App endpoint =====
+
+// Without Map the response is the result of the last call.
+func TestThen_DefaultsToLastResult(t *testing.T) {
+	app := composition.New()
+	app.Get("/orders/{id}/customer").
+		Call((&orderClient{}).GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })).
+		Then((&mockClient{}).GetUser, func(o *Order, req *GetUserRequest) { req.Id = o.UserId })
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	var body GetUserResponse
+	decodeJSON(t, doGet(t, srv.URL+"/orders/9/customer"), &body)
+	if body.Name != "User-u-9" {
+		t.Fatalf("body: %+v", body)
+	}
+
+	ops := app.Operations()
+	if len(ops) != 1 || ops[0].Pattern != "/orders/{id}/customer" || len(ops[0].Params) != 1 {
+		t.Fatalf("operations: %+v", ops)
+	}
+}
+
+// A later Then sees every earlier result, not only the previous one, and
+// And after Then runs next to the call that Then started.
+func TestThen_SeesAllEarlierResults(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{}
+	app := composition.New()
+	app.Get("/orders/{id}/trail").
+		Call(orders.GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })).
+		Then(users.GetUser, func(o *Order, req *GetUserRequest) { req.Id = o.UserId }).
+		Then(orders.GetOrder, func(o *Order, u *GetUserResponse, req *GetOrderRequest) {
+			req.Id = o.Id + "+" + u.Name
+		}).
+		And(users.ListUsers).
+		Map(func(_ context.Context, _ *Order, _ *GetUserResponse, last *Order, l *ListUsersResponse) map[string]any {
+			return map[string]any{"last": last.Id, "listed": l != nil}
+		})
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	var body map[string]any
+	decodeJSON(t, doGet(t, srv.URL+"/orders/9/trail"), &body)
+	if body["last"] != "9+User-u-9" || body["listed"] != true {
+		t.Fatalf("body: %+v", body)
+	}
+}
+
+func TestEndpoint_ThenPathBinderMismatch_Panics(t *testing.T) {
+	app := composition.New()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic: path binder of a later call absent from the pattern")
+		}
+	}()
+	app.Get("/orders/{id}").
+		Call((&orderClient{}).GetOrder, bind.PathString("id", func(req *GetOrderRequest, v string) { req.Id = v })).
+		Then((&mockClient{}).GetUser, func(*Order, *GetUserRequest) {},
+			bind.PathString("uid", func(req *GetUserRequest, v string) { req.Id = v }))
+}
+
+func TestEndpoint_CallTwice_Panics(t *testing.T) {
+	app := composition.New()
+	e := app.Get("/users")
+	e.Call((&mockClient{}).ListUsers)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic: second Call on one endpoint")
+		}
+	}()
+	e.Call((&mockClient{}).ListUsers)
+}
+
+func TestEndpoint_WithoutCall(t *testing.T) {
+	app := composition.New()
+	app.Get("/nothing")
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nothing", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status: got %d want 500", rec.Code)
+	}
+	if len(app.Operations()) != 0 {
+		t.Fatalf("an endpoint without a call must not be documented: %+v", app.Operations())
+	}
+}
+
+// Calls joined by And form one stage; the Then after them sees both.
+func TestAnd_ThenSeesBothResults(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{}
+	mux := http.NewServeMux()
+	mux.Handle("GET /users/{id}/latest", composition.
+		Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })).
+		And(orders.ListOrders,
+			bind.PathString("id", func(req *ListOrdersRequest, v string) { req.UserId = v }),
+			bind.QueryInt32("limit", func(req *ListOrdersRequest, v int32) { req.Limit = v }),
+		).
+		Then(orders.GetOrder, func(u *GetUserResponse, l *ListOrdersResponse, req *GetOrderRequest) {
+			req.Id = fmt.Sprintf("%s:%d", u.Name, len(l.Orders))
+		}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	var body Order
+	decodeJSON(t, doGet(t, srv.URL+"/users/7/latest?limit=2"), &body)
+	if body.Id != "User-7:2" {
+		t.Fatalf("body: %+v", body)
 	}
 }

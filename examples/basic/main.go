@@ -136,28 +136,28 @@ func newApp() (http.Handler, func()) {
 	// GET /users/{id} — single path param, proto-by-default response.
 	// Doc(...) is optional and purely declarative — it only enriches the
 	// generated OpenAPI document.
-	app.Get("/users/{id}", users.GetUser,
+	app.Get("/users/{id}").Call(users.GetUser,
 		bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
 	).Doc(composition.Doc{OperationID: "get-user", Summary: "Get a user by id", Tags: []string{"users"}})
 
 	// GET /users?limit=10&offset=0&role=ROLE_USER — int32 + enum query params.
 	// Empty values are tolerated; bad parse → HTTP 400 with "<param>:" prefix.
-	app.Get("/users", users.ListUsers,
+	app.Get("/users").Call(users.ListUsers,
 		bind.QueryInt32("limit", func(req *userpb.ListUsersRequest, v int32) { req.Limit = v }),
 		bind.QueryInt32("offset", func(req *userpb.ListUsersRequest, v int32) { req.Offset = v }),
 		bind.QueryEnum("role", func(req *userpb.ListUsersRequest, v userpb.Role) { req.Role = v }),
 	)
 
 	// POST /users — JSON body, returns 201 Created on success.
-	app.Post("/users", users.CreateUser,
+	app.Post("/users").Call(users.CreateUser,
 		bind.BodyJSON[userpb.CreateUserRequest](),
 	).OnSuccess(http.StatusCreated)
 
 	// GET /users-dto/{id} — same upstream call, different REST shape via Map.
 	// The transformer keeps its own return type; Map infers it.
-	app.Get("/users-dto/{id}", users.GetUser,
+	app.Get("/users-dto/{id}").Call(users.GetUser,
 		bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
-	).Map(func(u *userpb.User) UserDTO {
+	).Map(func(_ context.Context, u *userpb.User) UserDTO {
 		return UserDTO{ID: u.Id, DisplayName: u.Name, Contact: u.Email}
 	})
 

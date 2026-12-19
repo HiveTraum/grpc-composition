@@ -159,16 +159,16 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 
 	// --- Straight proxies: each route talks to exactly one backend. ---
 
-	app.Get("/users/{id}", users.GetUser,
+	app.Get("/users/{id}").Call(users.GetUser,
 		bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
 	).Doc(composition.Doc{OperationID: "get-user", Tags: []string{"users"}})
 
-	app.Get("/users/{id}/orders", orders.ListOrders,
+	app.Get("/users/{id}/orders").Call(orders.ListOrders,
 		bind.PathString("id", func(req *orderpb.ListOrdersRequest, v string) { req.UserId = v }),
 		bind.QueryEnum("status", func(req *orderpb.ListOrdersRequest, v orderpb.OrderStatus) { req.Status = v }),
 	).Doc(composition.Doc{OperationID: "list-user-orders", Tags: []string{"orders"}})
 
-	app.Get("/orders/{id}", orders.GetOrder,
+	app.Get("/orders/{id}").Call(orders.GetOrder,
 		bind.PathString("id", func(req *orderpb.GetOrderRequest, v string) { req.Id = v }),
 	).Doc(composition.Doc{OperationID: "get-order", Tags: []string{"orders"}})
 
@@ -176,24 +176,25 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	//
 	// Either failure fails the whole response: an unknown user surfaces as
 	// the UserService's NotFound → 404, an OrderService outage as 503.
-	// The group cancels the sibling call as soon as one of them fails.
+	// And cancels the sibling call as soon as one of them fails.
 	// Both HTTP binders run before either gRPC call, so a malformed
 	// request never reaches a backend.
-	app.Handle("GET /users/{id}/profile", composition.Parallel2(
-		composition.Call(users.GetUser,
+	app.Get("/users/{id}/profile").
+		Call(users.GetUser,
 			bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
-		),
-		composition.Call(orders.ListOrders,
+		).
+		And(orders.ListOrders,
 			bind.PathString("id", func(req *orderpb.ListOrdersRequest, v string) { req.UserId = v }),
-		),
-	).Map(func(_ context.Context, user *userpb.User, list *orderpb.ListOrdersResponse) ProfileDTO {
-		profile := ProfileDTO{User: toUserDTO(user), Orders: []OrderDTO{}}
-		for _, o := range list.Orders {
-			profile.Orders = append(profile.Orders, toOrderDTO(o))
-			profile.TotalSpentCents += o.TotalCents
-		}
-		return profile
-	}).Doc(composition.Doc{OperationID: "get-user-profile", Tags: []string{"users"}}))
+		).
+		Map(func(_ context.Context, user *userpb.User, list *orderpb.ListOrdersResponse) ProfileDTO {
+			profile := ProfileDTO{User: toUserDTO(user), Orders: []OrderDTO{}}
+			for _, o := range list.Orders {
+				profile.Orders = append(profile.Orders, toOrderDTO(o))
+				profile.TotalSpentCents += o.TotalCents
+			}
+			return profile
+		}).
+		Doc(composition.Doc{OperationID: "get-user-profile", Tags: []string{"users"}})
 
 	// --- Sequential composition: the second call depends on the first. ---
 	//
@@ -201,24 +202,25 @@ func newApp(users userpb.UserServiceClient, orders orderpb.OrderServiceClient) *
 	// parallel. The customer is optional: if UserService says NotFound
 	// (the user was deleted after ordering), the order is still served
 	// with "customer": null. Any other UserService error still fails.
-	app.Handle("GET /orders/{id}/details", composition.Sequence2(
-		composition.Call(orders.GetOrder, // NotFound from OrderService → 404
+	app.Get("/orders/{id}/details").
+		Call(orders.GetOrder, // NotFound from OrderService → 404
 			bind.PathString("id", func(req *orderpb.GetOrderRequest, v string) { req.Id = v }),
-		),
-		composition.Then(users.GetUser, func(order *orderpb.Order, req *userpb.GetUserRequest) {
+		).
+		Then(users.GetUser, func(order *orderpb.Order, req *userpb.GetUserRequest) {
 			req.Id = order.UserId
-		}).Optional(codes.NotFound),
-	).Map(func(_ context.Context, order *orderpb.Order, user *userpb.User) OrderDetailsDTO {
-		details := OrderDetailsDTO{Order: toOrderDTO(order)}
-		if user != nil { // nil: the optional call was skipped
-			dto := toUserDTO(user)
-			details.Customer = &dto
-		}
-		return details
-	}).Doc(composition.Doc{OperationID: "get-order-details", Tags: []string{"orders"}}))
+		}).Optional(codes.NotFound).
+		Map(func(_ context.Context, order *orderpb.Order, user *userpb.User) OrderDetailsDTO {
+			details := OrderDetailsDTO{Order: toOrderDTO(order)}
+			if user != nil { // nil: the optional call was skipped
+				dto := toUserDTO(user)
+				details.Customer = &dto
+			}
+			return details
+		}).
+		Doc(composition.Doc{OperationID: "get-order-details", Tags: []string{"orders"}})
 
 	// GET /openapi.json — components carry schemas from both proto packages;
-	// the group endpoints are documented with their path parameter and DTO.
+	// the composed endpoints are documented with their path parameter and DTO.
 	doc := openapi.Generate(app, openapi.Info{Title: "multiservice example", Version: "0.1.0"})
 	app.Handle("GET /openapi.json", openapi.Handler(doc))
 

@@ -68,7 +68,7 @@ type bodyOptions struct {
 // rest probe the setter once, at construction, with a throwaway value on
 // an empty message — so in
 //
-//	app.Patch("/orgs/current/products/{id}", products.Rename,
+//	app.Patch("/orgs/current/products/{id}").Call(products.Rename,
 //	    bind.BodyJSON[pb.RenameProductRequest](),
 //	    bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
 //	    bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),

@@ -43,11 +43,11 @@ type tenantKey struct{}
 
 func newApp(c *apiClient) *composition.App {
 	app := composition.New()
-	app.Get("/apis/{name}", c.Call,
+	app.Get("/apis/{name}").Call(c.Call,
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		bind.QueryString("version", func(req *apipb.Api, v string) { req.Version = v }),
 	).Doc(composition.Doc{OperationID: "get-api", Summary: "Get an API", Description: "Looks it up by name."})
-	app.Put("/apis/{name}", c.Call,
+	app.Put("/apis/{name}").Call(c.Call,
 		bind.BodyJSON[apipb.Api](),
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		bind.Ctx(func(ctx context.Context) (string, error) {
@@ -55,7 +55,7 @@ func newApp(c *apiClient) *composition.App {
 			return tenant, nil
 		}, func(req *apipb.Api, v string) { req.Edition = v }),
 	).Doc(composition.Doc{OperationID: "put-api"})
-	app.Delete("/apis/{name}", c.Call,
+	app.Delete("/apis/{name}").Call(c.Call,
 		bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 	)
 	return app
@@ -289,8 +289,8 @@ func TestWithRequest_FeedsUpstreamMiddleware(t *testing.T) {
 func TestAddTools_DuplicateNamePanics(t *testing.T) {
 	var c apiClient
 	app := composition.New()
-	app.Get("/a", c.Call).Doc(composition.Doc{OperationID: "same"})
-	app.Get("/b", c.Call).Doc(composition.Doc{OperationID: "same"})
+	app.Get("/a").Call(c.Call).Doc(composition.Doc{OperationID: "same"})
+	app.Get("/b").Call(c.Call).Doc(composition.Doc{OperationID: "same"})
 
 	server := sdk.NewServer(&sdk.Implementation{Name: "test", Version: "0.0.1"}, nil)
 	assert.PanicsWithValue(t,

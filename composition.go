@@ -1,9 +1,11 @@
 // Package composition provides a thin HTTP-to-gRPC proxy layer with
 // type-safe request binding via Go generics.
 //
-// The primary entry point is [Proxy], which constructs an [http.Handler]
+// The primary entry point is a call chain — [Endpoint.Call] on an [App]
+// route, or the package-level [Call] — which constructs an [http.Handler]
 // that binds an incoming request into a protobuf message, invokes a unary
-// gRPC method, and serializes the response.
+// gRPC method, and serializes the response. Then and And grow the chain
+// into a composition of several calls.
 //
 // See README.md for product vision, scope and roadmap.
 package composition
@@ -13,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -44,7 +45,7 @@ func (f BinderFunc[Req]) Bind(r *http.Request, req *Req) error {
 }
 
 // UnaryMethod is the canonical signature of any gRPC-generated unary client
-// method. [Proxy] accepts method values of this shape and infers Req/Resp
+// method. [Call] accepts method values of this shape and infers Req/Resp
 // from them.
 type UnaryMethod[Req, Resp any] func(ctx context.Context, req *Req, opts ...grpc.CallOption) (*Resp, error)
 
@@ -96,48 +97,15 @@ var defaultMarshalOptions protojson.MarshalOptions
 //	    EmitUnpopulated: true,
 //	})
 //
-// The options apply to [Proxy] responses without a Map transformer and to
-// [Aggregate] results that implement [proto.Message]; values serialized via
-// encoding/json (Map DTOs, non-proto aggregates) are unaffected. Per-route
+// The options apply to every response that implements [proto.Message] —
+// a call's own response, a Map result, an [Aggregate] result; values
+// serialized via encoding/json (DTOs) are unaffected. Per-route
 // override: [Route.WithMarshalOptions] / [AggregateRoute.WithMarshalOptions].
 //
 // Intended to be called once at program startup; not safe for concurrent
 // writes during request handling.
 func SetDefaultMarshalOptions(o protojson.MarshalOptions) {
 	defaultMarshalOptions = o
-}
-
-// Route is an [http.Handler] that proxies an HTTP request to a unary gRPC method.
-type Route[Req, Resp any] struct {
-	method        UnaryMethod[Req, Resp]
-	binders       []Binder[Req]
-	mapper        func(*Resp) any
-	mapOut        reflect.Type // DTO type of the Map transformer, for documentation
-	successStatus int
-	errorMapper   ErrorMapper               // nil → use package-level DefaultErrorMapper
-	marshal       *protojson.MarshalOptions // nil → package-level default
-	doc           Doc
-}
-
-// Proxy returns a [Route] that:
-//
-//  1. constructs a *Req via the given binders (applied in order, body
-//     binders first — see [FieldSetter])
-//  2. invokes the gRPC method with r.Context()
-//  3. serializes the response via protojson on success,
-//     or maps a gRPC error via [DefaultErrorMapper] on failure
-//
-// Req and Resp are inferred from the method value; no explicit type
-// parameters are required at the call site.
-func Proxy[Req, Resp any](
-	method UnaryMethod[Req, Resp],
-	binders ...Binder[Req],
-) *Route[Req, Resp] {
-	return &Route[Req, Resp]{
-		method:        method,
-		binders:       arrangeBinders(binders),
-		successStatus: http.StatusOK,
-	}
 }
 
 // bodySpecOf returns the spec of the body binder among binders — nil
@@ -215,141 +183,6 @@ func serverSetGuard[Req any](names []string) Binder[Req] {
 		}
 		return nil
 	})
-}
-
-// Map installs a response transformer applied between the gRPC call and
-// serialization. Use it when the REST API should expose a different shape
-// than the protobuf response (intentional differentiation).
-//
-// Out is the DTO type returned by fn; it is inferred from the callback, so
-// the transformer keeps its natural signature instead of being widened to
-// any:
-//
-//	composition.Proxy(users.GetUser, ...).
-//	    Map(func(u *pb.User) UserDTO {
-//	        return UserDTO{ID: u.Id, DisplayName: u.Name}
-//	    })
-//
-// The returned value is serialized via encoding/json — protojson semantics
-// no longer apply once the proto type is left behind.
-func (rt *Route[Req, Resp]) Map[Out any](fn func(*Resp) Out) *Route[Req, Resp] {
-	if fn == nil {
-		rt.mapper = nil
-		rt.mapOut = nil
-		return rt
-	}
-	rt.mapper = func(resp *Resp) any { return fn(resp) }
-	rt.mapOut = reflect.TypeFor[Out]()
-	return rt
-}
-
-// OnSuccess overrides the HTTP status code written on a successful gRPC
-// call. The default is 200 OK. Useful for POST endpoints that should
-// return 201 Created.
-func (rt *Route[Req, Resp]) OnSuccess(status int) *Route[Req, Resp] {
-	rt.successStatus = status
-	return rt
-}
-
-// WithErrorMapper overrides the package-level [DefaultErrorMapper] for
-// this route only. Useful when one endpoint has special-case error
-// formatting (e.g. a legacy API contract) while the rest of the service
-// follows the default RFC 7807 shape.
-//
-// Body is the error-body type returned by fn, inferred from the callback,
-// so a mapper with a concrete body type needs no any in its signature:
-//
-//	route.WithErrorMapper(func(err error) (int, LegacyError) {
-//	    return 500, LegacyError{Code: "X-LEGACY"}
-//	})
-//
-// An [ErrorMapper] value (Body = any) is accepted as well.
-func (rt *Route[Req, Resp]) WithErrorMapper[Body any](fn func(error) (int, Body)) *Route[Req, Resp] {
-	rt.errorMapper = toErrorMapper(fn)
-	return rt
-}
-
-// WithMarshalOptions overrides the package-level protojson marshal options
-// (see [SetDefaultMarshalOptions]) for this route only.
-func (rt *Route[Req, Resp]) WithMarshalOptions(o protojson.MarshalOptions) *Route[Req, Resp] {
-	rt.marshal = &o
-	return rt
-}
-
-// Doc attaches human-facing documentation to the route — operation id,
-// summary, tags — surfaced in generated OpenAPI documents. Purely
-// declarative: runtime behavior does not change.
-//
-//	app.Get("/services", svc.ListServices, binders...).
-//	    Doc(composition.Doc{OperationID: "list-services", Tags: []string{"services"}})
-func (rt *Route[Req, Resp]) Doc(d Doc) *Route[Req, Resp] {
-	rt.doc = d
-	return rt
-}
-
-// describable is implemented by *Route to expose documentation metadata
-// to [App.Operations] without the App knowing the route's type parameters.
-type describable interface {
-	operationInfo() OperationInfo
-}
-
-func (rt *Route[Req, Resp]) operationInfo() OperationInfo {
-	info := OperationInfo{
-		Doc:           rt.doc,
-		SuccessStatus: rt.successStatus,
-		Marshal:       rt.marshalOptions(),
-	}
-	for _, b := range rt.binders {
-		if pd, ok := b.(ParamDocumenter); ok {
-			info.Params = append(info.Params, pd.ParamSpec())
-		}
-	}
-	info.Body = bodySpecOf(rt.binders)
-	switch {
-	case rt.mapOut != nil:
-		info.ResponseDTO = rt.mapOut
-	default:
-		if pm, ok := any(new(Resp)).(proto.Message); ok {
-			info.ResponseProto = pm
-		}
-	}
-	return info
-}
-
-func (rt *Route[Req, Resp]) marshalOptions() protojson.MarshalOptions {
-	if rt.marshal != nil {
-		return *rt.marshal
-	}
-	return defaultMarshalOptions
-}
-
-// ServeHTTP implements [http.Handler].
-func (rt *Route[Req, Resp]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var req Req
-	for _, b := range rt.binders {
-		if err := b.Bind(r, &req); err != nil {
-			code, problem := bindProblem(err)
-			writeError(w, code, problem)
-			return
-		}
-	}
-
-	resp, err := rt.method(r.Context(), &req)
-	if err != nil {
-		mapper := rt.errorMapper
-		if mapper == nil {
-			mapper = DefaultErrorMapper
-		}
-		status, body := mapper(err)
-		writeError(w, status, body)
-		return
-	}
-
-	if rt.mapper != nil {
-		writeJSON(w, rt.successStatus, rt.mapper(resp))
-		return
-	}
-	writeResponse(w, rt.successStatus, resp, rt.marshalOptions())
 }
 
 // StatusError is a binder failure that carries its own HTTP status, for
@@ -442,14 +275,4 @@ func writeResponse(w http.ResponseWriter, status int, resp any, marshal protojso
 // 204 and 304 do not, so nothing is serialized for them.
 func bodyAllowed(status int) bool {
 	return status != http.StatusNoContent && status != http.StatusNotModified
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	if !bodyAllowed(status) {
-		w.WriteHeader(status)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
 }

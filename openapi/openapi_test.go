@@ -38,7 +38,7 @@ func newDoc(t *testing.T, build func(app *composition.App)) *openapi.Document {
 func TestGenerate_ProxyRoute(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Get("/apis/{name}", c.Get,
+		app.Get("/apis/{name}").Call(c.Get,
 			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 			bind.QueryEnum("syntax", func(req *apipb.Api, v typepb.Syntax) { req.Syntax = v }),
 		).Doc(composition.Doc{OperationID: "get-api", Summary: "Get API", Tags: []string{"apis"}})
@@ -110,7 +110,7 @@ func TestGenerate_ProxyRoute(t *testing.T) {
 func TestGenerate_RequestBody(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Post("/apis", c.Get, bind.BodyJSON[apipb.Api]()).OnSuccess(201)
+		app.Post("/apis").Call(c.Get, bind.BodyJSON[apipb.Api]()).OnSuccess(201)
 	})
 
 	op := doc.Paths["/apis"].Post
@@ -139,7 +139,7 @@ type userDTO struct {
 func TestGenerate_MapDTO(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Get("/dto", c.Get).Map(func(a *apipb.Api) userDTO { return userDTO{ID: a.Name} })
+		app.Get("/dto").Call(c.Get).Map(func(_ context.Context, a *apipb.Api) userDTO { return userDTO{ID: a.Name} })
 	})
 
 	schema := doc.Paths["/dto"].Get.Responses["200"].Content["application/json"].Schema
@@ -164,7 +164,7 @@ func TestGenerate_MapDTO(t *testing.T) {
 func TestGenerate_UseProtoNames(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Get("/apis", c.Get).
+		app.Get("/apis").Call(c.Get).
 			WithMarshalOptions(protojson.MarshalOptions{UseProtoNames: true})
 	})
 
@@ -177,7 +177,7 @@ func TestGenerate_UseProtoNames(t *testing.T) {
 func TestHandler_ServesDocumentJSON(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Get("/apis/{name}", c.Get,
+		app.Get("/apis/{name}").Call(c.Get,
 			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		)
 	})
@@ -261,13 +261,13 @@ func TestUI_CustomConfig(t *testing.T) {
 func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Put("/apis/{name}", c.Get,
+		app.Put("/apis/{name}").Call(c.Get,
 			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 			bind.Ctx(func(context.Context) (string, error) { return "v1", nil },
 				func(req *apipb.Api, v string) { req.Version = v }),
 			bind.BodyJSON[apipb.Api](bind.ServerSet("source_context")),
 		)
-		app.Post("/apis", c.Get, bind.BodyJSON[apipb.Api]())
+		app.Post("/apis").Call(c.Get, bind.BodyJSON[apipb.Api]())
 	})
 
 	trimmed := doc.Paths["/apis/{name}"].Put.RequestBody.Content["application/json"].Schema
@@ -300,7 +300,7 @@ func TestGenerate_ServerSetFieldsLeaveBodySchema(t *testing.T) {
 func TestGenerate_NoContentResponseHasNoSchema(t *testing.T) {
 	var c apiClient
 	doc := newDoc(t, func(app *composition.App) {
-		app.Delete("/apis/{name}", c.Get,
+		app.Delete("/apis/{name}").Call(c.Get,
 			bind.PathString("name", func(req *apipb.Api, v string) { req.Name = v }),
 		).OnSuccess(http.StatusNoContent)
 	})

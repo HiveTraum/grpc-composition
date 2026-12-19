@@ -95,7 +95,7 @@ type Doc struct {
 	Deprecated  bool
 }
 
-// OperationInfo is one App-registered proxy route as seen by
+// OperationInfo is one App-registered route as seen by
 // documentation generators: the HTTP surface (verb, pattern, parameters,
 // body) plus the response shape. Obtained via [App.Operations]; consumed
 // by the openapi subpackage.

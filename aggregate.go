@@ -27,13 +27,13 @@ type AggregateRoute struct {
 // Aggregate wraps a custom handler with the same error mapping
 // (RFC 7807 / [DefaultErrorMapper]) and response serialization
 // (protojson for [proto.Message] values, encoding/json otherwise) used
-// by [Proxy]. Use it for endpoints that call multiple gRPC services and
-// assemble a combined response — Proxy doesn't fit because there is no
+// by [Call]. Use it for endpoints that call multiple gRPC services and
+// assemble a combined response — a single call does not fit because there is no
 // one-to-one HTTP↔gRPC mapping.
 //
 // For the common shapes — a few independent calls, or a chain where each
-// call depends on the previous one — prefer the typed groups ([Parallel2],
-// [Sequence2] and friends): no hand-written concurrency, typed results,
+// call depends on the previous ones — prefer a call chain ([Chain1.And],
+// [Chain1.Then]): no hand-written concurrency, typed results,
 // OpenAPI documentation. Aggregate is the escape hatch for everything
 // else; inside the handler, use whichever concurrency model fits your
 // codebase.
