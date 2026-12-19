@@ -2677,3 +2677,109 @@ func TestAnd_ThenSeesBothResults(t *testing.T) {
 		t.Fatalf("body: %+v", body)
 	}
 }
+
+// ===== RejectIf =====
+
+func TestRejectIf_StopsBeforeNextCall(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{}
+	app := composition.New()
+	app.Get("/users/{id}/orders/{order}").
+		Call(users.GetUser, bind.PathString("id", func(req *GetUserRequest, v string) { req.Id = v })).
+		RejectIf(func(r *http.Request, u *GetUserResponse) error {
+			if r.PathValue("order") != "of-"+u.Id {
+				return composition.Reject(http.StatusNotFound, "order does not belong to "+u.Name)
+			}
+			return nil
+		}).
+		Then(orders.GetOrder, func(_ *GetUserResponse, _ *GetOrderRequest) {},
+			bind.PathString("order", func(req *GetOrderRequest, v string) { req.Id = v }))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"/users/7/orders/other")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status: got %d want 404", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("content type: %q", ct)
+	}
+	var prob composition.ProblemDetails
+	decodeJSON(t, resp, &prob)
+	if prob.Detail != "order does not belong to User-7" {
+		t.Fatalf("detail: %q", prob.Detail)
+	}
+	if n := orders.calls.Load(); n != 0 {
+		t.Fatalf("the guarded call was made %d times", n)
+	}
+
+	var order Order
+	decodeJSON(t, doGet(t, srv.URL+"/users/7/orders/of-7"), &order)
+	if order.Id != "of-7" || orders.calls.Load() != 1 {
+		t.Fatalf("order: %+v, calls: %d", &order, orders.calls.Load())
+	}
+}
+
+func TestRejectIf_PlainErrorIsBadRequest(t *testing.T) {
+	users := &mockClient{}
+	route := composition.Call(users.GetUser).
+		RejectIf(func(*http.Request, *GetUserResponse) error { return fmt.Errorf("not today") })
+	srv := httptest.NewServer(route)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status: got %d want 400", resp.StatusCode)
+	}
+	var prob composition.ProblemDetails
+	decodeJSON(t, resp, &prob)
+	if prob.Detail != "not today" {
+		t.Fatalf("detail: %q", prob.Detail)
+	}
+}
+
+// The check waits for the whole stage: after And it sees both results,
+// and its rejection does not go through the error mapper.
+func TestRejectIf_AfterAndSeesBothResults(t *testing.T) {
+	users := &mockClient{}
+	orders := &orderClient{}
+	var seen string
+	route := composition.Call(users.GetUser, bind.QueryString("id", func(req *GetUserRequest, v string) { req.Id = v })).
+		And(orders.GetOrder, bind.QueryString("id", func(req *GetOrderRequest, v string) { req.Id = v })).
+		RejectIf(func(_ *http.Request, u *GetUserResponse, o *Order) error {
+			seen = u.Name + "/" + o.UserId
+			return composition.Reject(http.StatusConflict, "busy")
+		}).
+		Then(users.ListUsers, func(*GetUserResponse, *Order, *ListUsersRequest) {}).
+		WithErrorMapper(func(error) (int, map[string]string) {
+			return http.StatusTeapot, map[string]string{"mapped": "yes"}
+		})
+	srv := httptest.NewServer(route)
+	defer srv.Close()
+
+	resp := doGet(t, srv.URL+"?id=3")
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status: got %d want 409", resp.StatusCode)
+	}
+	if seen != "User-3/u-3" {
+		t.Fatalf("seen: %q", seen)
+	}
+}
+
+// A skipped optional call reaches the check as a nil result.
+func TestRejectIf_SkippedOptionalIsNil(t *testing.T) {
+	users := &mockClient{getUserErr: status.Error(codes.NotFound, "gone")}
+	route := composition.Call(users.GetUser).Optional(codes.NotFound).
+		RejectIf(func(_ *http.Request, u *GetUserResponse) error {
+			if u == nil {
+				return composition.Reject(http.StatusGone, "user is gone")
+			}
+			return nil
+		})
+	srv := httptest.NewServer(route)
+	defer srv.Close()
+
+	if resp := doGet(t, srv.URL); resp.StatusCode != http.StatusGone {
+		t.Fatalf("status: got %d want 410", resp.StatusCode)
+	}
+}
