@@ -10,13 +10,14 @@ import (
 
 // App owns the router and the cross-cutting concerns that apply
 // uniformly to every route in an HTTP server. Routes are registered with
-// the verb methods ([App.Get], [App.Post], …), which bind a URL pattern
-// to a unary gRPC method; App itself is an [http.Handler]:
+// the verb methods ([App.Get], [App.Post], …), which take a URL pattern
+// and return an [Endpoint] to chain unary gRPC calls on; App itself is an
+// [http.Handler]:
 //
 //	app := composition.New(
 //	    composition.WithMetadataForward("authorization"),
 //	)
-//	app.Get("/users/{id}", users.GetUser,
+//	app.Get("/users/{id}").Call(users.GetUser,
 //	    bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
 //	)
 //	http.ListenAndServe(":8080", app)
@@ -29,19 +30,18 @@ import (
 // a feature.
 //
 // To keep an existing router instead, register routes on it with the
-// package-level [Proxy] and wrap it with [App.Handler].
+// package-level [Call] and wrap it with [App.Handler].
 type App struct {
 	mux             *http.ServeMux
 	metadataForward []string // canonical lowercase header names
 	operations      []registeredOperation
 }
 
-// registeredOperation remembers a proxy route registered via the verb
-// methods, for [App.Operations].
+// registeredOperation remembers a documented route, for [App.Operations].
 type registeredOperation struct {
 	method  string
 	pattern string
-	route   describable
+	route   *Route
 }
 
 // AppOption configures an [App] at construction time.
@@ -74,54 +74,91 @@ func WithMetadataForward(headers ...string) AppOption {
 	}
 }
 
-// Get registers a proxy route for GET pattern on the App's router and
-// returns it, so route-level options can be chained:
+// Get registers pattern for GET on the App's router and returns its
+// [Endpoint]; the route's chain starts with [Endpoint.Call]:
 //
-//	app.Get("/users/{id}", users.GetUser,
+//	app.Get("/users/{id}").Call(users.GetUser,
 //	    bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
-//	).Map(func(u *pb.User) UserDTO { return toDTO(u) })
-//
-// Req and Resp are inferred from the method value, exactly as with the
-// package-level [Proxy].
+//	)
 //
 // pattern follows [http.ServeMux] syntax without the verb — it is
 // prepended by the method. Registering the same verb and pattern twice
 // panics, as it does with a plain [http.ServeMux].
-func (a *App) Get[Req, Resp any](pattern string, method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Route[Req, Resp] {
-	return a.handleVerb(http.MethodGet, pattern, method, binders)
+func (a *App) Get(pattern string) *Endpoint { return a.endpoint(http.MethodGet, pattern) }
+
+// Post registers pattern for POST. See [App.Get].
+func (a *App) Post(pattern string) *Endpoint { return a.endpoint(http.MethodPost, pattern) }
+
+// Put registers pattern for PUT. See [App.Get].
+func (a *App) Put(pattern string) *Endpoint { return a.endpoint(http.MethodPut, pattern) }
+
+// Patch registers pattern for PATCH. See [App.Get].
+func (a *App) Patch(pattern string) *Endpoint { return a.endpoint(http.MethodPatch, pattern) }
+
+// Delete registers pattern for DELETE. See [App.Get].
+func (a *App) Delete(pattern string) *Endpoint { return a.endpoint(http.MethodDelete, pattern) }
+
+// Endpoint is a verb and pattern registered on an [App], waiting for its
+// chain: [Endpoint.Call] starts it, and every further Then / And / Map
+// and route option extends the same route in place — there is no closing
+// call to forget.
+//
+// An Endpoint left without a Call answers 500.
+type Endpoint struct {
+	app     *App
+	verb    string
+	pattern string
+	route   *Route
 }
 
-// Post registers a proxy route for POST pattern. See [App.Get].
-func (a *App) Post[Req, Resp any](pattern string, method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Route[Req, Resp] {
-	return a.handleVerb(http.MethodPost, pattern, method, binders)
+func (a *App) endpoint(verb, pattern string) *Endpoint {
+	e := &Endpoint{app: a, verb: verb, pattern: pattern}
+	a.mux.Handle(verb+" "+pattern, e)
+	return e
 }
 
-// Put registers a proxy route for PUT pattern. See [App.Get].
-func (a *App) Put[Req, Resp any](pattern string, method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Route[Req, Resp] {
-	return a.handleVerb(http.MethodPut, pattern, method, binders)
+// Call starts the endpoint's chain with a unary gRPC client method. Req
+// and Resp are inferred from the method value, exactly as with the
+// package-level [Call]; the binders fill the request from the HTTP
+// request. A single Call is a plain proxy route:
+//
+//	app.Get("/users/{id}").Call(users.GetUser,
+//	    bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
+//	).Map(func(ctx context.Context, u *pb.User) UserDTO { return toDTO(u) })
+//
+// A path binder naming a parameter absent from the pattern panics here —
+// and in any later Then / And — rather than failing the first request.
+// Calling Call twice on one Endpoint panics.
+func (e *Endpoint) Call[Req, Resp any](method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Chain1[*Resp] {
+	if e.route != nil {
+		panic(fmt.Sprintf("composition: route %q: Call was already used on this endpoint", e.verb+" "+e.pattern))
+	}
+	c := Call(method, binders...)
+	e.route = c.Route
+	e.app.register(e.verb, e.pattern, c.Route)
+	return c
 }
 
-// Patch registers a proxy route for PATCH pattern. See [App.Get].
-func (a *App) Patch[Req, Resp any](pattern string, method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Route[Req, Resp] {
-	return a.handleVerb(http.MethodPatch, pattern, method, binders)
-}
-
-// Delete registers a proxy route for DELETE pattern. See [App.Get].
-func (a *App) Delete[Req, Resp any](pattern string, method UnaryMethod[Req, Resp], binders ...Binder[Req]) *Route[Req, Resp] {
-	return a.handleVerb(http.MethodDelete, pattern, method, binders)
-}
-
-func (a *App) handleVerb[Req, Resp any](verb, pattern string, method UnaryMethod[Req, Resp], binders []Binder[Req]) *Route[Req, Resp] {
-	rt := Proxy(method, binders...)
-	a.register(verb, pattern, rt)
-	a.mux.Handle(verb+" "+pattern, rt)
-	return rt
+// ServeHTTP implements [http.Handler], so the pattern is taken on the
+// router as soon as the Endpoint exists.
+func (e *Endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if e.route == nil {
+		writeError(w, http.StatusInternalServerError, ProblemDetails{
+			Status: http.StatusInternalServerError,
+			Title:  http.StatusText(http.StatusInternalServerError),
+			Detail: "route " + e.verb + " " + e.pattern + " has no Call",
+		})
+		return
+	}
+	e.route.ServeHTTP(w, r)
 }
 
 // register validates a documented route's path binders against its
-// pattern and records it for [App.Operations].
-func (a *App) register(verb, pattern string, rt describable) {
-	validatePathParams(verb, pattern, rt.operationInfo().Params)
+// pattern — for the calls it has and for those added later — and records
+// it for [App.Operations].
+func (a *App) register(verb, pattern string, rt *Route) {
+	validatePathParams(verb, pattern, rt.spec().params)
+	rt.onStep = func(s stepSpec) { validatePathParams(verb, pattern, s.params) }
 	a.operations = append(a.operations, registeredOperation{method: verb, pattern: pattern, route: rt})
 }
 
@@ -155,11 +192,11 @@ func patternPathParams(pattern string) map[string]bool {
 	return names
 }
 
-// Operations returns a snapshot of the documented routes — proxy routes
-// registered via the verb methods and group routes ([Parallel2],
-// [Sequence2], …) registered via [App.Handle] — for documentation
-// generators (see the openapi subpackage). [Aggregate] endpoints and
-// arbitrary handlers are opaque and not included.
+// Operations returns a snapshot of the documented routes — chains started
+// on an [Endpoint] and chains built with the package-level [Call] and
+// registered via [App.Handle] — for documentation generators (see the
+// openapi subpackage). [Aggregate] endpoints and arbitrary handlers are
+// opaque and not included.
 func (a *App) Operations() []OperationInfo {
 	ops := make([]OperationInfo, 0, len(a.operations))
 	for _, op := range a.operations {
@@ -172,18 +209,18 @@ func (a *App) Operations() []OperationInfo {
 }
 
 // Handle registers an [http.Handler] on the App's router. Use it for
-// group routes ([Parallel2], [Sequence2], …), [Aggregate] endpoints and
-// anything else that is not a one-to-one proxy; pattern carries the verb
-// itself, as [http.ServeMux] expects.
+// [Aggregate] endpoints and anything else that is not a call chain;
+// pattern carries the verb itself, as [http.ServeMux] expects.
 //
-//	app.Handle("GET /users/{id}/profile", composition.Parallel2(...).Map(toProfile))
+//	app.Handle("GET /feed/{user_id}", composition.Aggregate(feed))
 //
-// Group routes registered with a verb get the same boot-time path binder
-// validation as the verb methods and appear in [App.Operations].
+// A chain built with the package-level [Call] and registered with a verb
+// gets the same boot-time path binder validation as the verb methods and
+// appears in [App.Operations].
 func (a *App) Handle(pattern string, h http.Handler) {
-	if d, ok := h.(describable); ok {
+	if rt, ok := h.(routed); ok {
 		if verb, path, ok := splitPattern(pattern); ok {
-			a.register(verb, path, d)
+			a.register(verb, path, rt.route())
 		}
 	}
 	a.mux.Handle(pattern, h)
@@ -212,7 +249,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Handler wraps inner with the App's behavior. For each request it
 // constructs an outgoing gRPC metadata context from the allowlisted
-// headers, so any [Proxy] handler downstream sees them as outgoing
+// headers, so any [Call] handler downstream sees them as outgoing
 // metadata on its gRPC call.
 //
 // Use it to keep an existing router; routes registered on the App itself
@@ -221,7 +258,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // If no metadata forwarding is configured, inner is returned unchanged.
 //
 //	r := http.NewServeMux()
-//	r.Handle("GET /users/{id}", composition.Proxy(users.GetUser, ...))
+//	r.Handle("GET /users/{id}", composition.Call(users.GetUser, ...))
 //	http.ListenAndServe(":8080", app.Handler(r))
 func (a *App) Handler(inner http.Handler) http.Handler {
 	if len(a.metadataForward) == 0 {

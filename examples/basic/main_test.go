@@ -185,13 +185,13 @@ func TestUsersDTO_MapTransform(t *testing.T) {
 // check, but an assertion on the *value* that flowed through the
 // binder. If somebody refactors the route from
 //
-//	mux.Handle("GET /users/{id}", composition.Proxy(users.GetUser,
+//	mux.Handle("GET /users/{id}", composition.Call(users.GetUser,
 //	    bind.PathString("id", func(req, v) { req.Id = v }),
 //	))
 //
 // into the broken
 //
-//	mux.Handle("GET /users/{id}", composition.Proxy(users.GetUser,
+//	mux.Handle("GET /users/{id}", composition.Call(users.GetUser,
 //	    bind.PathString("hello", func(req, v) { req.Id = v }), // ← typo
 //	))
 //
@@ -223,7 +223,7 @@ func TestGetUser_PinsPathParamBinding(t *testing.T) {
 // The bug pattern, in real life:
 //
 //	mux.Handle("GET /flights/popular/{start_city_code}",
-//	    composition.Proxy(aviaClient.GetPopular,
+//	    composition.Call(aviaClient.GetPopular,
 //	        bind.PathString("hello", func(req, v) { req.StartCityCode = v }),
 //	    ))
 //
@@ -236,7 +236,7 @@ func TestDemonstrateBindMismatch(t *testing.T) {
 
 	mux := http.NewServeMux()
 	// Intentional bug: pattern declares {id}, binder reads "hello".
-	mux.Handle("GET /users/{id}", composition.Proxy(client.GetUser,
+	mux.Handle("GET /users/{id}", composition.Call(client.GetUser,
 		bind.PathString("hello", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
 	))
 

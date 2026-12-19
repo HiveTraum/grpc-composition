@@ -18,7 +18,7 @@ A thin, opinionated Go layer between HTTP and unary gRPC that:
 
 **Tagline:** *Composition owns routing and binding. Protobuf owns the wire. `buf` owns the compatibility. OTel middlewares own the tracing.*
 
-**Requires Go 1.27+**: route registration (`app.Get`, `app.Post`, …) and typed callbacks (`Map`, `WithErrorMapper`, a group's `Map`) are generic methods, which the language gained in 1.27.
+**Requires Go 1.27+**: route registration (`app.Get`, `app.Post`, …) and typed chain steps and callbacks (`Call`, `Then`, `And`, `Map`, `WithErrorMapper`) are generic methods, which the language gained in 1.27.
 
 ---
 
@@ -69,20 +69,20 @@ statsClient := v1.NewStatisticsClient(conn)
 app := composition.New()
 
 // Simple proxy: single path param → request field.
-app.Get("/flights/cheap/{start_city_code}", statsClient.GetCheap,
+app.Get("/flights/cheap/{start_city_code}").Call(statsClient.GetCheap,
     bind.PathString("start_city_code", func(req *v1.GetCheapRequest, v string) { req.StartCityCode = v }),
 )
 
-app.Get("/flights/popular/{start_city_code}", statsClient.GetPopular,
+app.Get("/flights/popular/{start_city_code}").Call(statsClient.GetPopular,
     bind.PathString("start_city_code", func(req *v1.GetPopularRequest, v string) { req.StartCityCode = v }),
 )
 
-app.Get("/flights/cheap_by_airline/{airline_code}", statsClient.GetCheapByAirline,
+app.Get("/flights/cheap_by_airline/{airline_code}").Call(statsClient.GetCheapByAirline,
     bind.PathString("airline_code", func(req *v1.GetCheapByAirlineRequest, v string) { req.AirlineCode = v }),
 )
 
 // Multiple path params + an enum — one binder per field, in any order.
-app.Get("/flights/calendar/{start_city_code}/{end_city_code}/{from_date}/{to_date}/{service_class}",
+app.Get("/flights/calendar/{start_city_code}/{end_city_code}/{from_date}/{to_date}/{service_class}").Call(
     statsClient.GetCalendar,
     bind.PathString("start_city_code", func(req *v1.GetCalendarRequest, v string) { req.StartCityCode = v }),
     bind.PathString("end_city_code",   func(req *v1.GetCalendarRequest, v string) { req.EndCityCode = v }),
@@ -93,16 +93,16 @@ app.Get("/flights/calendar/{start_city_code}/{end_city_code}/{from_date}/{to_dat
 
 // Composition: two parallel gRPC calls assembled into one HTTP response.
 // Results arrive typed; the DTO type is inferred from the Map callback.
-app.Handle("GET /flights/cheap_and_popular/{start_city_code}", composition.Parallel2(
-    composition.Call(statsClient.GetCheap,
+app.Get("/flights/cheap_and_popular/{start_city_code}").
+    Call(statsClient.GetCheap,
         bind.PathString("start_city_code", func(req *v1.GetCheapRequest, v string) { req.StartCityCode = v }),
-    ),
-    composition.Call(statsClient.GetPopular,
+    ).
+    And(statsClient.GetPopular,
         bind.PathString("start_city_code", func(req *v1.GetPopularRequest, v string) { req.StartCityCode = v }),
-    ),
-).Map(func(ctx context.Context, cheap *v1.GetCheapResponse, popular *v1.GetPopularResponse) CheapAndPopular {
-    return CheapAndPopular{Cheap: cheap, Popular: popular}
-}))
+    ).
+    Map(func(ctx context.Context, cheap *v1.GetCheapResponse, popular *v1.GetPopularResponse) CheapAndPopular {
+        return CheapAndPopular{Cheap: cheap, Popular: popular}
+    })
 
 log.Println("listening on :8080")
 log.Fatal(http.ListenAndServe(":8080", app))
@@ -136,21 +136,21 @@ Every gRPC error from `statsClient.*` flows through `DefaultErrorMapper` — `No
 ### Simple proxy
 
 ```go
-app.Get("/users/{id}", userClient.GetUser,
+app.Get("/users/{id}").Call(userClient.GetUser,
     bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
 )
 ```
 
-`App` owns the router: `Get` / `Post` / `Put` / `Patch` / `Delete` take a URL pattern, a generated gRPC client method and the binders, and return the registered `*Route` for chaining (`Map`, `OnSuccess`, `WithErrorMapper`). `Req` / `Resp` are inferred from the method value.
+`App` owns the router: `Get` / `Post` / `Put` / `Patch` / `Delete` take a URL pattern and return an endpoint; `.Call` starts its chain with a generated gRPC client method and the binders. `Req` / `Resp` are inferred from the method value. The route is registered as soon as the pattern is given and every further link (`Then`, `And`, `Map`, `OnSuccess`, `WithErrorMapper`, `Doc`) extends it in place, so there is no closing call to forget. An endpoint left without a `Call` answers 500.
 
-To keep an existing router instead, build the handler with the package-level `composition.Proxy(method, binders...)` and register it yourself — see [Application setup](#application-setup).
+To keep an existing router instead, build the handler with the package-level `composition.Call(method, binders...)` and register it yourself — see [Application setup](#application-setup).
 
 For string fields, `PathString` / `QueryString` are infallible: assigning a string can't fail, so the setter doesn't need to return `error`. Use the generic `bind.Path` / `bind.Query` (with `func(*Req, string) error`) when you need to validate the value or parse it into a non-string field — parse errors automatically surface as HTTP 400.
 
 ### Query params with typed parsing
 
 ```go
-app.Get("/users", userClient.ListUsers,
+app.Get("/users").Call(userClient.ListUsers,
     bind.QueryInt32("limit",  func(req *pb.ListUsersRequest, v int32) { req.Limit = v }),
     bind.QueryInt32("offset", func(req *pb.ListUsersRequest, v int32) { req.Offset = v }),
 )
@@ -182,7 +182,7 @@ All binders implement the `Binder` interface (`Bind(r, req) error`) and carry me
 ### Protobuf enums
 
 ```go
-app.Get("/users", userClient.ListUsers,
+app.Get("/users").Call(userClient.ListUsers,
     bind.QueryEnum("role", func(req *pb.ListUsersRequest, v pb.Role) { req.Role = v }),
 )
 ```
@@ -231,7 +231,7 @@ bind.Body(func(data []byte, req *pb.Req) error {
 Combine with other binders in one route — body binders run first, the rest in the order listed:
 
 ```go
-app.Post("/orgs/{org_id}/members", orgClient.AddMember,
+app.Post("/orgs/{org_id}/members").Call(orgClient.AddMember,
     bind.BodyJSON[pb.AddMemberRequest](),
     bind.PathString("org_id", func(req *pb.AddMemberRequest, v string) { req.OrgId = v }),
 )
@@ -242,7 +242,7 @@ If any binder returns an error, the gRPC call does not happen and the client rec
 **Fields the server fills itself.** With `bind.BodyJSON` the body *is* the proto request, so it also carries the fields you fill from the path, the query or the request context. The framework treats those as the server's, without being told:
 
 ```go
-app.Patch("/orgs/current/products/{id}", products.Rename,
+app.Patch("/orgs/current/products/{id}").Call(products.Rename,
     bind.BodyJSON[pb.RenameProductRequest](),
     bind.PathString("id", func(req *pb.RenameProductRequest, v string) { req.ProductId = v }),
     bind.Ctx(organizationID, func(req *pb.RenameProductRequest, v string) { req.OrganizationId = v }),
@@ -268,7 +268,7 @@ bind.BodyJSON[pb.RenameProductRequest](bind.ServerSet("organization_id"))
 `bind.Ctx` fills a request field from a value derived from `r.Context()` — typically identity established by auth middleware in front of the router (user id, tenant / organization id):
 
 ```go
-app.Get("/services", servicesClient.ListServices,
+app.Get("/services").Call(servicesClient.ListServices,
     bind.Ctx(
         func(ctx context.Context) (string, error) {
             org, ok := authn.OrganizationID(ctx)
@@ -296,7 +296,7 @@ adminsOnly := composition.BinderFunc[pb.DeleteUserRequest](func(r *http.Request,
     return nil
 })
 
-app.Delete("/users/{id}", userClient.DeleteUser, bindDelete..., adminsOnly)
+app.Delete("/users/{id}").Call(userClient.DeleteUser, bindDelete..., adminsOnly)
 ```
 
 The detail is written to the RFC 7807 `detail` member as given (no `bind:` prefix), so keep it safe to show. A rejection wrapped by another binder — e.g. returned from a `bind.Ctx` getter — keeps its status. Use it for rules that depend on the route (who may call *this* operation, on *this* resource); authentication itself still belongs in middleware.
@@ -304,20 +304,20 @@ The detail is written to the RFC 7807 `detail` member as given (no `bind:` prefi
 ### Response mapping (intentional differentiation)
 
 ```go
-app.Get("/users/{id}", userClient.GetUser, bindGetUser...).
-    Map(func(resp *pb.GetUserResponse) UserDTO {
+app.Get("/users/{id}").Call(userClient.GetUser, bindGetUser...).
+    Map(func(ctx context.Context, resp *pb.GetUserResponse) UserDTO {
         return UserDTO{ID: resp.User.Id, DisplayName: resp.User.FullName}
     })
 ```
 
-`Map` is a generic method: the DTO type is inferred from the transformer, so the callback keeps its natural signature instead of being widened to `func(*Resp) any`. A transformer returning `any` still works.
+`Map` is a generic method: the DTO type is inferred from the transformer, so the callback keeps its natural signature instead of being widened to `any`. A transformer returning `any` still works. A result that is itself a `proto.Message` is serialized with `protojson`, anything else with `encoding/json`.
 
 Without `Map` — straight `protojson` (proto-by-default). With `Map` — your shape, your responsibility.
 
 ### HTTP status code
 
 ```go
-app.Post("/users", userClient.CreateUser, bindCreate...).
+app.Post("/users").Call(userClient.CreateUser, bindCreate...).
     OnSuccess(http.StatusCreated)
 ```
 
@@ -335,36 +335,45 @@ composition.SetDefaultMarshalOptions(protojson.MarshalOptions{EmitUnpopulated: t
 route.WithMarshalOptions(protojson.MarshalOptions{UseProtoNames: true})
 ```
 
-Values serialized via `encoding/json` — `Map` DTOs and non-proto `Aggregate` results — are unaffected.
+Values serialized via `encoding/json` — non-proto `Map` and `Aggregate` results — are unaffected.
 
-### Groups — composing several gRPC calls
+### Chains — composing several gRPC calls
 
-When an endpoint needs to call multiple gRPC services and assemble a combined response, `Proxy` does not fit (there is no one-to-one HTTP↔gRPC mapping). A **group** combines typed calls and hands their results to one `Map` callback:
+A route is a chain of calls. One `Call` is a proxy; `And` and `Then` grow it into a composition of several gRPC services behind one endpoint:
 
 ```go
-app.Handle("GET /users/{id}/profile", composition.Parallel2(
-    composition.Call(users.GetUser,
+// And: independent calls, run concurrently
+app.Get("/users/{id}/profile").
+    Call(users.GetUser,
         bind.PathString("id", func(req *userpb.GetUserRequest, v string) { req.Id = v }),
-    ),
-    composition.Call(orders.ListOrders,
+    ).
+    And(orders.ListOrders,
         bind.PathString("id", func(req *orderpb.ListOrdersRequest, v string) { req.UserId = v }),
-    ),
-).Map(func(ctx context.Context, u *userpb.User, l *orderpb.ListOrdersResponse) ProfileDTO {
-    return toProfile(u, l)
-}))
+    ).
+    Map(func(ctx context.Context, u *userpb.User, l *orderpb.ListOrdersResponse) ProfileDTO {
+        return toProfile(u, l)
+    })
+
+// Then: the next call is built from the results so far
+app.Get("/orders/{id}/customer").
+    Call(orders.GetOrder,
+        bind.PathString("id", func(req *orderpb.GetOrderRequest, v string) { req.Id = v }),
+    ).
+    Then(users.GetUser, func(o *orderpb.Order, req *userpb.GetUserRequest) { req.Id = o.UserId })
 ```
 
-- `composition.Call(method, binders...)` is one step: `Req`/`Resp` are inferred from the client method exactly as in `Proxy`, binders fill the request from HTTP.
-- `Parallel2` / `Parallel3` / `Parallel4` run independent steps concurrently. The first failure fails the group and cancels the sibling calls' context.
-- `Sequence2` / `Sequence3` / `Sequence4` run steps one after another; every step after the first is built with `composition.Then(method, from, binders...)`, where `from` fills the request from the **previous step's result**.
-- `.Optional()` on a step makes its failure non-fatal: the step yields `nil` and the group carries on. `.Optional(codes.NotFound)` tolerates only the listed status codes. Binding errors are never tolerated.
-- `.Map(fn)` finishes the group; its parameters are the steps' typed results, the response type is inferred from `fn` (`proto.Message` → protojson, anything else → encoding/json). The result is an `http.Handler` with the same `OnSuccess` / `WithErrorMapper` / `WithMarshalOptions` / `Doc` options as a proxy route.
+- `.Call(method, binders...)` starts the chain: `Req`/`Resp` are inferred from the client method, binders fill the request from HTTP.
+- `.And(method, binders...)` adds an independent call that runs concurrently with the previous one. The first failure fails the chain and cancels the sibling calls' context.
+- `.Then(method, from, binders...)` adds a call that runs after everything declared so far; `from` fills its request from **all earlier results** (`func(a A, req *Req)`, then `func(a A, b B, req *Req)`, …). `And` right after a `Then` runs next to the call that `Then` started.
+- `.Optional()` right after a call makes its failure non-fatal: the call yields `nil` and the chain carries on. `.Optional(codes.NotFound)` tolerates only the listed status codes. Binding errors are never tolerated.
+- `.Map(fn)` assembles the response from the typed results of all calls; the response type is inferred from `fn` (`proto.Message` → protojson, anything else → encoding/json). **Without `Map` the response is the result of the last call.**
+- `OnSuccess` / `WithErrorMapper` / `WithMarshalOptions` / `Doc` configure the route and close the chain, so they go after the last `Then` / `And` / `Map`.
 
-Go has no variadic type parameters, so arity is part of the name (2 to 4 steps). All HTTP binders of all steps run **before** the first gRPC call: a malformed request gets a 400 without touching any backend. Registered via `app.Handle`, a group gets boot-time path validation and is documented in the generated OpenAPI (union of the steps' parameters, `Map` result as the response schema).
+Go has no variadic type parameters, so the growing list of result types lives in the chain's type (`Chain1[A]` … `Chain4[A, B, C, D]`) rather than in function names; a chain holds at most four calls. All HTTP binders of all calls run **before** the first gRPC call: a malformed request gets a 400 without touching any backend. Every call's path binders are validated against the pattern at registration, and the route is documented in the generated OpenAPI (union of the calls' parameters, the last call's response or the `Map` result as the response schema).
 
 ### Aggregate — custom handlers with framework error mapping
 
-For shapes that groups don't cover — more than four calls, fan-out over a list, branching on intermediate results — `Aggregate` wraps a hand-written handler with the same RFC 7807 error mapping and response serialization that `Proxy` uses:
+For shapes that chains don't cover — more than four calls, fan-out over a list, branching on intermediate results — `Aggregate` wraps a hand-written handler with the same RFC 7807 error mapping and response serialization that chains use:
 
 ```go
 app.Handle("GET /feed/{user_id}", composition.Aggregate(
@@ -395,7 +404,7 @@ app.Handle("GET /feed/{user_id}", composition.Aggregate(
 ).OnSuccess(http.StatusOK))
 ```
 
-The handler's error path flows through `DefaultErrorMapper` — same RFC 7807 / 5xx redaction / per-route override (`.WithErrorMapper(fn)`) story as `Proxy`. On success, the returned value is serialized with `protojson` if it implements `proto.Message`, otherwise `encoding/json`.
+The handler's error path flows through `DefaultErrorMapper` — same RFC 7807 / 5xx redaction / per-route override (`.WithErrorMapper(fn)`) story as a chain. On success, the returned value is serialized with `protojson` if it implements `proto.Message`, otherwise `encoding/json`.
 
 Inside `Aggregate`, use whichever concurrency primitive fits your codebase: `errgroup`, [`sourcegraph/conc`](https://github.com/sourcegraph/conc), [`samber/ro`](https://github.com/samber/ro). `Aggregate` endpoints are opaque to OpenAPI generation.
 
@@ -417,7 +426,7 @@ userConn, _ := grpc.NewClient(addr,
 )
 userClient := pb.NewUserServiceClient(userConn)
 
-app.Get("/users/{id}", userClient.GetUser,
+app.Get("/users/{id}").Call(userClient.GetUser,
     bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
 )
 
@@ -425,11 +434,11 @@ app.Get("/users/{id}", userClient.GetUser,
 http.ListenAndServe(":8080", otelhttp.NewMiddleware("api")(app))
 ```
 
-**Bringing your own router.** Incremental adoption does not require handing routing over to `App`: register `composition.Proxy(...)` handlers on any router (chi, gorilla, a plain `http.ServeMux`) and wrap it with `app.Handler` so the App-level concerns still apply.
+**Bringing your own router.** Incremental adoption does not require handing routing over to `App`: register `composition.Call(...)` handlers (chains included: `composition.Call(...).Then(...)`) on any router (chi, gorilla, a plain `http.ServeMux`) and wrap it with `app.Handler` so the App-level concerns still apply.
 
 ```go
 r := http.NewServeMux()
-r.Handle("GET /users/{id}", composition.Proxy(userClient.GetUser,
+r.Handle("GET /users/{id}", composition.Call(userClient.GetUser,
     bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
 ))
 http.ListenAndServe(":8080", app.Handler(r))
@@ -445,7 +454,7 @@ app := composition.New(
 )
 ```
 
-Header names are matched case-insensitively. Multi-value headers preserve all values. The forwarded headers reach any gRPC method called via `Proxy` because the framework hands `r.Context()` to the gRPC client, and the App injected outgoing metadata into that context — whether the request came through the App's own router or through `app.Handler(yourRouter)`.
+Header names are matched case-insensitively. Multi-value headers preserve all values. The forwarded headers reach any gRPC method called by a chain because the framework hands `r.Context()` to the gRPC client, and the App injected outgoing metadata into that context — whether the request came through the App's own router or through `app.Handler(yourRouter)`.
 
 Use this for auth tokens, request-id correlation, locale (`Accept-Language`), tenant ids, etc.
 
@@ -457,7 +466,7 @@ The binders already know the HTTP surface — parameter names, locations, types,
 
 ```go
 app := composition.New()
-app.Get("/users/{id}", users.GetUser,
+app.Get("/users/{id}").Call(users.GetUser,
     bind.PathString("id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
 ).Doc(composition.Doc{OperationID: "get-user", Summary: "Get a user by id", Tags: []string{"users"}})
 
@@ -468,7 +477,7 @@ app.Handle("GET /docs", openapi.UI(openapi.UIConfig{})) // Swagger UI for it
 
 What goes into the document:
 
-- **Operations** — every route registered via the App verb methods, plus group routes (`Parallel*` / `Sequence*`) registered via `app.Handle`. `Route.Doc(composition.Doc{...})` adds operationId / summary / description / tags / deprecated; all optional.
+- **Operations** — every chain started on an App endpoint, plus chains built with `composition.Call` and registered via `app.Handle`. `Route.Doc(composition.Doc{...})` adds operationId / summary / description / tags / deprecated; all optional.
 - **Parameters** — from binder metadata: path parameters are required, query and header optional; typed sugar carries its schema (`integer`/`int32` for `QueryInt32`, `enum` value lists for the `*Enum` binders). `bind.Ctx` and hand-written `BinderFunc` binders consume no HTTP-visible input and are correctly absent.
 - **Request bodies** — `bind.BodyJSON` derives the schema from the proto descriptor, `bind.BodyJSONInto` / `bind.BodyJSONMap` from the DTO type via reflection, `bind.Body` documents an untyped body.
 - **Responses** — the success schema comes from the proto response descriptor following protojson rules (lowerCamel field names, 64-bit integers as strings, enums as name strings, well-known types like `Timestamp` as `date-time` strings; the route's marshal options are respected — `UseProtoNames`, `UseEnumNumbers`), or from the `Map` DTO type following encoding/json rules. Every operation also carries a `default` error response with the RFC 7807 `ProblemDetails` schema.
@@ -629,61 +638,75 @@ A matched reason produces the usual `ProblemDetails` with the declared status. E
 
 ## Composition patterns
 
-Groups cover the common "call N gRPC services and assemble a response" scenarios with typed results and no hand-written concurrency. `Aggregate` remains the escape hatch for everything else.
+Chains cover the common "call N gRPC services and assemble a response" scenarios with typed results and no hand-written concurrency. `Aggregate` remains the escape hatch for everything else.
 
 ### Parallel calls
 
 ```go
-app.Handle("GET /feed/{user_id}", composition.Parallel3(
-    composition.Call(userClient.GetUser,
+app.Get("/feed/{user_id}").
+    Call(userClient.GetUser,
         bind.PathString("user_id", func(req *pb.GetUserRequest, v string) { req.Id = v }),
-    ),
-    composition.Call(postClient.ListPosts,
+    ).
+    And(postClient.ListPosts,
         bind.PathString("user_id", func(req *pb.ListPostsRequest, v string) { req.UserId = v }),
         bind.QueryInt32("limit", func(req *pb.ListPostsRequest, v int32) { req.Limit = v }),
-    ),
-    composition.Call(prefClient.GetPrefs,
+    ).
+    And(prefClient.GetPrefs,
         bind.PathString("user_id", func(req *pb.GetPrefsRequest, v string) { req.UserId = v }),
-    ).Optional(), // prefs are nice-to-have: any error → nil
-).Map(func(ctx context.Context, u *pb.User, p *pb.ListPostsResponse, prefs *pb.UserPrefs) FeedResponse {
-    if prefs == nil {
-        prefs = defaultPrefs()
-    }
-    return FeedResponse{User: toUserDTO(u), Posts: toPostsDTO(p.Posts), Prefs: toPrefsDTO(prefs)}
-}))
+    ).Optional(). // prefs are nice-to-have: any error → nil
+    Map(func(ctx context.Context, u *pb.User, p *pb.ListPostsResponse, prefs *pb.UserPrefs) FeedResponse {
+        if prefs == nil {
+            prefs = defaultPrefs()
+        }
+        return FeedResponse{User: toUserDTO(u), Posts: toPostsDTO(p.Posts), Prefs: toPrefsDTO(prefs)}
+    })
 ```
 
-The group uses an `errgroup`-style context internally: when a required call fails, the siblings see `context.Canceled` immediately and the error goes through the route's error mapper.
+Calls joined by `And` share an `errgroup`-style context: when a required call fails, the siblings see `context.Canceled` immediately and the error goes through the route's error mapper.
 
 ### Sequential calls
 
-When a call needs the result of the previous one, use a sequence. `Then` builds the next request from the previous response:
+When a call needs the result of an earlier one, use `Then`. Its `from` callback builds the next request from the responses so far:
 
 ```go
-app.Handle("GET /orders/{id}/details", composition.Sequence2(
-    composition.Call(orders.GetOrder,
+app.Get("/orders/{id}/details").
+    Call(orders.GetOrder,
         bind.PathString("id", func(req *orderpb.GetOrderRequest, v string) { req.Id = v }),
-    ),
-    composition.Then(users.GetUser, func(o *orderpb.Order, req *userpb.GetUserRequest) {
+    ).
+    Then(users.GetUser, func(o *orderpb.Order, req *userpb.GetUserRequest) {
         req.Id = o.UserId
-    }).Optional(codes.NotFound), // deleted customer → partial response
-).Map(func(ctx context.Context, o *orderpb.Order, u *userpb.User) OrderDetailsDTO {
-    d := OrderDetailsDTO{Order: toOrderDTO(o)}
-    if u != nil {
-        c := toUserDTO(u)
-        d.Customer = &c
-    }
-    return d
-}))
+    }).Optional(codes.NotFound). // deleted customer → partial response
+    Map(func(ctx context.Context, o *orderpb.Order, u *userpb.User) OrderDetailsDTO {
+        d := OrderDetailsDTO{Order: toOrderDTO(o)}
+        if u != nil {
+            c := toUserDTO(u)
+            d.Customer = &c
+        }
+        return d
+    })
 ```
 
-`Then` also accepts HTTP binders after `from`, for request fields that come from the HTTP request rather than the previous result. If a step is optional and was skipped, the next `from` receives `nil`.
+`Then` also accepts HTTP binders after `from`, for request fields that come from the HTTP request rather than the earlier results. A third call sees both earlier results (`func(o *orderpb.Order, u *userpb.User, req *Req)`). If a call is optional and was skipped, `from` receives `nil` for it. Drop `Map` when the endpoint should simply return the last call's response.
+
+### Mixing parallel and sequential
+
+`And` and `Then` combine: calls joined by `And` form one stage, `Then` starts the next one.
+
+```go
+app.Get("/users/{id}/home").
+    Call(users.GetUser, bindUserID).
+    And(orders.ListOrders, bindOrdersUserID).              // stage 1: user ‖ orders
+    Then(offers.ListOffers, func(u *userpb.User, l *orderpb.ListOrdersResponse, req *offerpb.ListOffersRequest) {
+        req.Segment, req.OrderCount = u.Segment, int32(len(l.Orders))
+    }).                                                    // stage 2: needs both
+    Map(toHome)
+```
 
 A runnable version of both patterns over two separate gRPC servers — with tests that swap one backend for a failing fake — lives in [`examples/multiservice`](examples/multiservice/main.go).
 
-### Beyond groups: `Aggregate`
+### Beyond chains: `Aggregate`
 
-Groups intentionally stay small: at most four steps, a fixed shape, one `Map`. For fan-out over a dynamic list, branching on intermediate results, or mixing parallel and sequential stages, write the handler yourself:
+Chains intentionally stay small: at most four calls, a fixed shape, one `Map`. For fan-out over a dynamic list or branching on intermediate results, write the handler yourself:
 
 ```go
 app.Handle("GET /feed/{user_id}", composition.Aggregate(
@@ -711,9 +734,9 @@ Pitfalls when writing `Aggregate` handlers by hand:
 | Sharing a map / slice without lock across goroutines | Race detected by `go test -race`; intermittent panics | One variable per call, or guard with `sync.Mutex` |
 | Forgetting to check `g.Wait()` error | Aggregation may "succeed" with partial data | Always `if err := g.Wait(); err != nil { return nil, err }` first |
 
-### Why groups are typed by arity
+### Why chains are typed by arity
 
-An earlier version of this README argued against `Parallel` / `Call` / `.Optional()` helpers, mainly because heterogeneous results would force either pointer-to-pointer destinations or `any`. Arity-typed groups (`Parallel2[A, B]`) plus Go 1.27 generic methods (`Group2[A, B].Map[Out]`) remove that trade-off: results arrive as typed parameters of `Map`, the response type is inferred, and nothing is widened to `any`. The cost is a fixed upper arity, which is why `Aggregate` stays.
+An earlier version of this README argued against `Parallel` / `Call` / `.Optional()` helpers, mainly because heterogeneous results would force either pointer-to-pointer destinations or `any`. Arity-typed chains (`Chain2[A, B]`) plus Go 1.27 generic methods (`Chain1[A].Then[Req, Resp]`, `Chain2[A, B].Map[Out]`) remove that trade-off: each link returns a chain type with one more result, results arrive as typed parameters of `from` and `Map`, the response type is inferred, and nothing is widened to `any` in user code. The arity lives in types the user never spells out, not in function names. The cost is a fixed upper arity, which is why `Aggregate` stays.
 
 ---
 
@@ -760,7 +783,7 @@ Legend: ✅ Done · 📋 Next · ⏳ Planned · ❌ Out of scope
 
 Notes:
 
-- **Parallelism is deliberately not framework concern.** *(Superseded in v0.7 by typed groups; `Aggregate` remains the escape hatch.)* `errgroup` (stdlib), [`sourcegraph/conc`](https://github.com/sourcegraph/conc), and [`samber/ro`](https://github.com/samber/ro) (ReactiveX `Future` + `CombineLatestN`) all cover that space well — they live one import away and the framework would only add boilerplate-shifted-elsewhere. See [Composition patterns](#composition-patterns).
+- **Parallelism is deliberately not framework concern.** *(Superseded in v0.7 by typed groups, now call chains; `Aggregate` remains the escape hatch.)* `errgroup` (stdlib), [`sourcegraph/conc`](https://github.com/sourcegraph/conc), and [`samber/ro`](https://github.com/samber/ro) (ReactiveX `Future` + `CombineLatestN`) all cover that space well — they live one import away and the framework would only add boilerplate-shifted-elsewhere. See [Composition patterns](#composition-patterns).
 
 ### v0.4 — App-owned routing (Go 1.27) ✅ Complete
 
@@ -771,12 +794,12 @@ Generic methods (Go 1.27) let a method on a non-generic type declare its own typ
 | `App` owns the router: `Get` / `Post` / `Put` / `Patch` / `Delete` infer `Req`/`Resp` from the client method, `Handle` for `Aggregate` and friends, `App` implements `http.Handler` | ✅ Done |
 | `Map[Out]` — response transformer keeps its DTO type | ✅ Done |
 | `WithErrorMapper[Body]` (route + aggregate) — error mapper keeps its body type; an `ErrorMapper` value is still accepted | ✅ Done |
-| Bring-your-own-router path preserved: package-level `Proxy` + `App.Handler` | ✅ Done |
+| Bring-your-own-router path preserved: package-level `Proxy` (now `Call`) + `App.Handler` | ✅ Done |
 
 Notes:
 
 - **Module now requires Go 1.27.** Generic methods have no pre-1.27 fallback; there is no build tag that keeps 1.26 working.
-- The change is source-compatible for existing call sites: `Map(func(*Resp) any)` and `WithErrorMapper(func(error) (int, any))` still compile, with the type parameter inferred as `any`.
+- The change was source-compatible for existing call sites at the time. (The registration signatures changed again with the builder API — see v0.8+.)
 
 ### v0.5 — Adopter essentials ✅ Complete
 
@@ -800,6 +823,8 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 
 ### v0.7 — Typed composition groups ✅ Complete
 
+*Superseded by call chains (see v0.8+): `ParallelN` became `Call(...).And(...)`, `SequenceN` became `Call(...).Then(...)`, `GroupRoute` merged into `Route`. The semantics below are unchanged.*
+
 | Functional Requirement | Status |
 |---|---|
 | `Call` / `Then` steps with per-step binders; `Parallel2..4` (concurrent, first failure cancels siblings) and `Sequence2..4` (each step built from the previous result) | ✅ Done |
@@ -818,6 +843,7 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | `composition.Reject(status, detail)` — a binder failure with its own HTTP status (403 for per-route authorization rules) instead of the default 400 | ✅ Done |
 | `mcp.Argument(name, schema, apply)` — an extra optional tool argument advertised in every input schema and applied to the replayed request | ✅ Done |
 | 204 / 304 success statuses are written without a body; OpenAPI declares no content for them | ✅ Done |
+| Builder registration: `app.Get(pattern).Call(method, binders...)` with `.Then` / `.And` / `.Optional` / `.Map` links; one `Route` type for proxies and compositions; `Then` sees all earlier results; `And` and `Then` mix as stages; without `Map` the last call's response is served. **Breaking:** replaces `app.Get(pattern, method, binders...)`, `Proxy`, `Parallel2..4`, `Sequence2..4`, `Then(...)` steps and `GroupRoute`; `Map` callbacks always take `ctx` first | ✅ Done |
 | gin / echo adapters | ⏳ Planned |
 | Optional codegen for setters (if ergonomics turn out to be a real pain point) | ⏳ Planned |
 | Multipart / file upload (`bind.Multipart`) | ⏳ Planned |
@@ -830,7 +856,7 @@ Driven by the first production adopter — an internal BFF fronting six gRPC ser
 | ❌ Streaming / SSE / WebSockets | Connect-Go or a hand-rolled handler |
 | ❌ Retries | gRPC client interceptors |
 | ❌ Circuit breakers | gRPC interceptors / sony/gobreaker |
-| ❌ Auth framework | HTTP middleware in front of `Proxy` |
+| ❌ Auth framework | HTTP middleware in front of the App |
 | ❌ Caching | HTTP middleware |
 | ❌ Field-level REST exposure (guard against leaking new proto fields) | Separate lint tool, not core |
 
@@ -859,12 +885,12 @@ All decisions resolve at route construction time; the runtime hot path runs only
 ## Modules
 
 ```
-/                // composition: App, Proxy, Route, groups (Parallel*/Sequence*), Aggregate, error mapping
+/                // composition: App, call chains (Call / Then / And / Map), Route, Aggregate, error mapping
 /bind            // binders: Path, Query, Header, Body*, Ctx + typed sugar
 /openapi         // OpenAPI 3.1 document generation from binder metadata + handlers serving it (JSON, Swagger UI)
 /mcp             // MCP tools from the same metadata; the only package importing the MCP SDK
 /examples/basic         // runnable end-to-end demo (real .proto + bufconn)
-/examples/multiservice  // two independent gRPC services behind one API: proxies, Parallel2 fan-out, Sequence2 with an optional step
+/examples/multiservice  // two independent gRPC services behind one API: proxies, a parallel fan-out (And), a sequential composition (Then) with an optional call
 ```
 
 ---
@@ -884,7 +910,7 @@ All decisions resolve at route construction time; the runtime hot path runs only
 
 1. **Setter verbosity** — if this turns out to be a real pain point in practice, consider optional codegen from the proto descriptor (not runtime reflection).
 2. ~~**Query / header type conversion sugar**~~ — resolved in v0.2: shipped `PathInt32/64`, `PathBool`, `QueryInt32/64`, `QueryBool` plus generic `PathAs`/`QueryAs`. UUID / time / float — separate mini-increment.
-3. ~~**Partial-response semantics in `Aggregate`**~~ — resolved in v0.7: per-step `.Optional(codes...)` on group steps.
+3. ~~**Partial-response semantics in `Aggregate`**~~ — resolved in v0.7: per-call `.Optional(codes...)` on chain calls.
 4. **Multipart / file upload** — direction: `bind.Multipart` streaming into a `bytes` field of the proto.
 5. **Field-level REST exposure** (protection against accidentally leaking newly-added internal proto fields into a public REST API) — separate lint/test tool, not core. Is it needed at all?
 6. **Response-driven response headers** — `Location` for `POST → 201`, `ETag` for conditional requests, `X-Total-Count` for pagination, etc. A generic helper that derives outgoing HTTP headers from the gRPC response (`func(*Resp) http.Header`) would cover all of these in one shot. Worth a dedicated builder, or leave it to `Map` + a custom outer handler?
